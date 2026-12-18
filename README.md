@@ -51,6 +51,8 @@ python review.py 도면폴더            # 폴더 안 PDF 전부
 | 파일 | 역할 |
 |---|---|
 | `coordinates.py` | 기준 좌표 (pdf_coord_picker.py로 생성) |
+| `assembly.py` | 붙어 있는 네모 묶기, 두 부품 체결 판정 규칙 |
+| `digikey.py` | Digi-Key 부품 검색 (API) |
 | `numberbox.py` | 도면 안의 숫자가 든 네모 칸 찾기 |
 | `partlist.py` | part list 표 찾기: 제목 줄부터 위로 표 테두리가 끝나는 곳까지 스캔, 칸별 텍스트 읽기 |
 | `review.py` | 검토 항목 모음 + 실행. 화면/글자 출력 모두 여기 항목을 사용 |
@@ -63,6 +65,19 @@ python review.py 도면폴더            # 폴더 안 PDF 전부
 |---|---|---|
 | Part list 읽기 | 제목 줄부터 위로 표를 찾아 품목 행을 읽음 | `part list` |
 | Part list 번호 ↔ 도면 번호 네모 | part list 위쪽(도면 영역)에서 숫자가 든 네모 칸을 찾아 part list No.와 양방향 대조 (도면에 없는 번호 / part list에 없는 번호) | `part list` (도면 영역은 자동) |
+| 부품 조립/체결 사양 | 서로 붙어 있는 번호 네모(=조립 부품)마다 Specification으로 Digi-Key에서 부품을 찾아 체결 가능 여부 판정 (체결 부품 목록, 시리즈, 적용 전선 범위, 피치, 핀 수) | 자동 |
+
+### Digi-Key API 키 설정 (부품 조립/체결 사양 검토용)
+
+1. https://developer.digikey.com 무료 가입 → Organization/App 생성 (Production)
+2. App에서 **ProductInformation V4** API 구독
+3. 발급된 키를 PC 환경 변수에 등록 (명령 프롬프트에서 한 번, 이후 창을 새로 열기)
+   ```
+   setx DIGIKEY_CLIENT_ID "발급받은 Client ID"
+   setx DIGIKEY_CLIENT_SECRET "발급받은 Client Secret"
+   ```
+키를 코드나 저장소에 넣지 마세요. 키가 없으면 이 항목은 "확인 필요"로 표시되고 나머지 검토는 그대로 동작합니다.
+Digi-Key에 없는 부품(국내 업체/사내 코드)은 "판정 불가"로 표시됩니다.
 
 ### 검토 항목 추가하기
 

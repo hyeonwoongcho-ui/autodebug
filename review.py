@@ -38,6 +38,8 @@ from typing import Any, Callable
 import pymupdf
 
 from coordinates import COORDINATES
+import digikey
+from assembly import PartRef, adjacent_pairs, check_pair, groups_from_pairs, union_rect
 from numberbox import find_number_boxes, norm_no
 from partlist import PartListNotFound, find_part_list, save_debug_image
 
@@ -277,6 +279,122 @@ def check_part_numbers(ctx: ReviewContext) -> CheckResult:
     return CheckResult(status, summary, details=details, overlays=overlays,
                        table=TableData(["No.", "품목", "도면 네모 수", "결과"], rows, row_ovs),
                        data={"region": region, "boxes": boxes})
+
+
+# ---------------------------------------------------------------------
+# 3. 붙어 있는 번호 네모(조립 부품) 체결 사양 확인
+# ---------------------------------------------------------------------
+ASSEMBLY = "부품 조립/체결 사양"
+
+
+def _spec_column(header: list[str]) -> int | None:
+    for i, h in enumerate(header):
+        if "SPEC" in h.upper() or "사양" in h or "규격" in h:
+            return i
+    return None
+
+
+@check(ASSEMBLY)
+def check_assembly(ctx: ReviewContext) -> CheckResult:
+    pl, nb = ctx.results.get(PART_LIST), ctx.results.get(PART_NUMBERS)
+    if not pl or not pl.data or not nb or not nb.data:
+        return CheckResult("fail", "part list / 번호 네모를 읽지 못해서 검토할 수 없습니다.")
+    table = pl.data
+    boxes = nb.data["boxes"]
+    pn = ctx.page(PART_LIST_KEY).number
+
+    dk = digikey.client()
+
+    # 번호 → Specification
+    no_col, spec_col = _no_column(table.header), _spec_column(table.header)
+    spec_by_no = {}
+    for row in table.rows:
+        cells = list(row.values())
+        no = norm_no(cells[no_col]) if no_col < len(cells) else ""
+        if no:
+            spec_by_no[no] = cells[spec_col] if spec_col is not None and spec_col < len(cells) else " ".join(cells)
+
+    pairs = adjacent_pairs(boxes)
+    groups = groups_from_pairs(len(boxes), pairs)
+    group_of = {i: gi for gi, g in enumerate(groups, 1) for i in g}
+    if not groups:
+        return CheckResult("ok", "서로 붙어 있는 번호 네모가 없습니다 (조립 묶음 없음).")
+
+    # 묶음에 들어 있는 부품만 Digi-Key 에서 조회
+    refs, dk_error = [], ""
+    for i, b in enumerate(boxes):
+        spec = spec_by_no.get(b.number, "")
+        ref = PartRef(b.number, spec, None)
+        if i in group_of and spec and dk.configured and not dk_error:
+            try:
+                ref.part = dk.find_part(spec)
+            except digikey.DigiKeyError as e:
+                dk_error = ref.error = str(e)
+        elif i in group_of and dk_error:
+            ref.error = "이전 조회 오류로 건너뜀"
+        elif i in group_of and spec and not dk.configured:
+            ref.error = "Digi-Key API 키 없음"
+        refs.append(ref)
+
+    rows, row_ovs, overlays = [], [], []
+    counts = {"ok": 0, "ng": 0, "unknown": 0}
+    label = {"ok": "체결 가능", "ng": "체결 불가", "unknown": "판정 불가"}
+    color = {"ok": "#2f9e44", "ng": "#e03131", "unknown": "#e67700"}
+    group_status = {}
+    for i, j in sorted(pairs, key=lambda p: (group_of[p[0]], p)):
+        a, b = refs[i], refs[j]
+        if a.no not in spec_by_no or b.no not in spec_by_no:
+            st, why = "unknown", ["part list에 없는 번호라 사양을 알 수 없음"]
+        else:
+            st, why = check_pair(a, b)
+        counts[st] += 1
+        g = group_of[i]
+        prev = group_status.get(g, "ok")
+        group_status[g] = "ng" if "ng" in (prev, st) else ("unknown" if "unknown" in (prev, st) else "ok")
+        rows.append([f"묶음 {g}", a.label, b.label, label[st], " / ".join(why)])
+        row_ovs.append(Overlay(pn, union_rect([boxes[i].rect, boxes[j].rect]) + (-3, -3, 3, 3),
+                               color[st], 3, f"{label[st]}"))
+
+    for g, members in enumerate(groups, 1):
+        r = union_rect([boxes[i].rect for i in members]) + (-4, -4, 4, 4)
+        overlays.append(Overlay(pn, r, color[group_status.get(g, "ok")], 2, f"묶음 {g}"))
+
+    not_found = sorted({r.no for i, r in enumerate(refs) if i in group_of and r.part is None and not r.error},
+                       key=lambda s: (len(s), s))
+    details = [
+        f"붙어 있는 네모 묶음 {len(groups)}개, 맞닿은 부품 쌍 {len(pairs)}개",
+        f"체결 가능 {counts['ok']} / 체결 불가 {counts['ng']} / 판정 불가 {counts['unknown']}",
+    ]
+    if not dk.configured:
+        details.append("Digi-Key API 키가 없어 부품 사양을 조회하지 않았습니다. "
+                       "DIGIKEY_CLIENT_ID / DIGIKEY_CLIENT_SECRET 환경 변수를 설정하세요 (digikey.py 설명 참고).")
+    if dk_error:
+        details.append(f"Digi-Key 조회 오류: {dk_error}")
+    if spec_col is None:
+        details.append("part list에서 Specification 열을 찾지 못해 행 전체 글자로 부품을 검색했습니다.")
+    if not_found:
+        details.append(f"Digi-Key에서 찾지 못한 번호: {', '.join(not_found)} (국내/사내 코드일 수 있음)")
+    for gi, g in enumerate(groups, 1):
+        details.append(f"묶음 {gi}: " + " + ".join(refs[i].label for i in g))
+    for i, r in enumerate(refs):
+        if i in group_of and r.part:
+            p = r.part
+            details.append(f"  No.{r.no}: {p.manufacturer} {p.mpn} — {p.category} — {p.description}  {p.url}")
+
+    if counts["ng"]:
+        status, summary = "fail", f"체결 불가 {counts['ng']}쌍이 있습니다."
+    elif not dk.configured:
+        status, summary = "warn", f"조립 묶음 {len(groups)}개 — Digi-Key API 키가 없어 사양 확인 못 함"
+    elif dk_error:
+        status, summary = "warn", "Digi-Key 조회 오류로 사양 확인을 마치지 못했습니다."
+    elif counts["unknown"]:
+        status, summary = "warn", f"판정 불가 {counts['unknown']}쌍 — 직접 확인 필요"
+    else:
+        status, summary = "ok", f"조립 묶음 {len(groups)}개, 부품 {counts['ok']}쌍 모두 체결 가능합니다."
+
+    return CheckResult(status, summary, details=details, overlays=overlays,
+                       table=TableData(["묶음", "부품 A", "부품 B", "판정", "사유"], rows, row_ovs),
+                       data={"groups": groups, "pairs": pairs, "refs": refs})
 
 
 # ---------------------------------------------------------------------
