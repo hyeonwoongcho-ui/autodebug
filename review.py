@@ -165,6 +165,112 @@ def check_part_list(ctx: ReviewContext) -> CheckResult:
 
 
 # ---------------------------------------------------------------------
+# 2. Part list 번호가 도면에 모두 있는지
+# ---------------------------------------------------------------------
+PART_NUMBERS = "Part list 번호 도면 표기"
+DRAWING_KEY = "도면"               # coordinates.py 에 저장한 도면 영역 이름
+
+_CIRCLED = {chr(0x2460 + i): str(i + 1) for i in range(20)}          # ①~⑳ → 1~20
+_STRIP = "()[]{}<>.,:;'\"#*-_ "
+
+
+def _norm_no(text: str) -> str:
+    """번호 표기를 비교하기 쉽게: '(3)', '3.', '03', '③' → '3'"""
+    t = "".join(_CIRCLED.get(ch, ch) for ch in text.strip()).strip(_STRIP)
+    return str(int(t)) if t.isdigit() else t.upper()
+
+
+def _no_column(header: list[str]) -> int:
+    for i, h in enumerate(header):
+        if _norm_no(h).replace(" ", "") in ("NO", "NO.", "번호", "품번", "ITEM"):
+            return i
+    return 0
+
+
+def _words_by_no(page, exclude=()):
+    """페이지 글자 중 번호로 볼 수 있는 단어 -> {번호: [Rect, ...]} (exclude 영역 안의 글자는 제외)"""
+    out = {}
+    for w in page.get_text("words"):
+        r = pymupdf.Rect(w[:4])
+        center = pymupdf.Point((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2)
+        if any(center in ex for ex in exclude):
+            continue
+        for part in w[4].replace(",", " ").split():       # '1,2' 처럼 붙어 있는 경우
+            n = _norm_no(part)
+            if n:
+                out.setdefault(n, []).append(r)
+    return out
+
+
+@check(PART_NUMBERS)
+def check_part_numbers(ctx: ReviewContext) -> CheckResult:
+    pl = ctx.results.get(PART_LIST)
+    if not pl or not pl.data:
+        return CheckResult("fail", "part list를 읽지 못해서 검토할 수 없습니다.")
+    table = pl.data
+    page, drawing = ctx.region(DRAWING_KEY)
+    pn = page.number
+
+    col = _no_column(table.header)
+    in_drawing = _words_by_no(page, exclude=[table.rect])
+    in_drawing = {n: [r for r in rs if r.intersects(drawing)] for n, rs in in_drawing.items()}
+    elsewhere = _words_by_no(page, exclude=[table.rect, drawing])
+
+    rows, row_ovs, found_ovs = [], [], []
+    missing, outside, blank = [], [], []
+    for i, row in enumerate(table.rows):
+        cells = list(row.values())
+        raw = cells[col] if col < len(cells) else ""
+        no = _norm_no(raw)
+        desc = " / ".join(c for j, c in enumerate(cells) if j != col and c)[:60]
+        if not no:
+            blank.append(i + 1)
+            rows.append([raw, desc, "-", "번호 없음"])
+            row_ovs.append(Overlay(pn, table.row_rects[i], "#e67700", 3, "번호 없음"))
+            continue
+        hits = in_drawing.get(no, [])
+        if hits:
+            rows.append([raw, desc, str(len(hits)), "있음"])
+            found_ovs += [Overlay(pn, r + (-2, -2, 2, 2), "#2f9e44", 2, "") for r in hits]
+            row_ovs.append(Overlay(pn, hits[0] + (-3, -3, 3, 3), "#2f9e44", 3, f"No.{raw}"))
+        elif elsewhere.get(no):
+            outside.append(raw)
+            r = elsewhere[no][0]
+            rows.append([raw, desc, "0", "도면 영역 밖에만 있음"])
+            row_ovs.append(Overlay(pn, r + (-3, -3, 3, 3), "#e67700", 3, f"No.{raw} (영역 밖)"))
+        else:
+            missing.append(raw)
+            rows.append([raw, desc, "0", "없음"])
+            row_ovs.append(Overlay(pn, table.row_rects[i], "#e03131", 3, f"No.{raw} 도면에 없음"))
+
+    total = len(table.rows)
+    details = [
+        f"도면 영역('{DRAWING_KEY}'): {tuple(round(v, 1) for v in drawing)} pt, 번호 열: '{table.header[col] if table.header else col + 1}'",
+        f"품목 {total}개 중 도면에 있음 {total - len(missing) - len(outside) - len(blank)}개",
+    ]
+    if missing:
+        details.append(f"도면에 없는 번호: {', '.join(missing)}")
+    if outside:
+        details.append(f"도면 영역 밖에서만 발견된 번호: {', '.join(outside)} (도면 영역 좌표가 좁은지 확인)")
+    if blank:
+        details.append(f"번호 칸이 비어 있는 행: {blank}")
+    if not page.get_text("words", clip=drawing):
+        details.append("도면 영역에서 글자를 하나도 읽지 못했습니다. 글자가 선으로 그려진(외곽선화된) 도면일 수 있습니다.")
+
+    if missing:
+        status, summary = "fail", f"도면에 없는 번호 {len(missing)}개: {', '.join(missing)}"
+    elif outside or blank:
+        status, summary = "warn", "모든 번호를 찾았지만 확인할 것이 있습니다."
+    else:
+        status, summary = "ok", f"part list 번호 {total}개가 도면에 모두 있습니다."
+
+    overlays = [Overlay(pn, drawing, "#1971c2", 2, "도면 영역")] + found_ovs
+    overlays += [o for o, r in zip(row_ovs, rows) if r[3] != "있음"]
+    return CheckResult(status, summary, details=details, overlays=overlays,
+                       table=TableData(["No.", "품목", "도면 표기 수", "결과"], rows, row_ovs))
+
+
+# ---------------------------------------------------------------------
 # 다음 검토 항목은 여기 아래에 @check(...) 로 추가
 # ---------------------------------------------------------------------
 
