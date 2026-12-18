@@ -1,110 +1,235 @@
 """
-도면 검토 프로그램 (실행 파일)
+도면 검토 엔진 (화면 없이도 동작)
 
-사용법
-    python review.py 도면.pdf             # 검토 결과 출력
-    python review.py 도면.pdf --debug     # + 찾은 영역을 색칠한 PNG 저장 (<pdf이름>_partlist.png)
-    python review.py 폴더경로 --debug     # 폴더 안 PDF 전부
+    python review.py 도면.pdf            # 검토 결과를 글자로 출력
+    python review.py 도면.pdf --debug    # + part list 확인용 PNG 저장
+    python review.py 도면폴더            # 폴더 안 PDF 전부
 
-구성
-    coordinates.py      : pdf_coord_picker.py 로 찍은 좌표 (기준 위치)
-    partlist.py         : part list 표 찾기 / 읽기
-    review.py (이 파일) : 도면을 열어 좌표를 맞추고 검토 항목들을 차례로 실행
+화면 프로그램(review_app.py)도 이 파일의 검토 항목을 그대로 불러다 씁니다.
+
+────────────────────────────────────────────────────────────────
+새 검토 항목 추가하는 법
+────────────────────────────────────────────────────────────────
+    @check("항목 이름")
+    def check_xxx(ctx: ReviewContext) -> CheckResult:
+        page, rect = ctx.region("coordinates.py 에 저장한 이름")
+        ...
+        return CheckResult("ok", "한 줄 요약", details=[...], overlays=[...], table=...)
+
+  - 위에서부터 등록된 순서대로 실행됩니다.
+  - 앞 항목의 결과는 ctx.results["항목 이름"] 으로 꺼내 쓸 수 있습니다.
+    (예: part list 품목 목록 → ctx.results[PART_LIST].data)
+  - status: "ok"(통과) / "warn"(확인 필요) / "fail"(실패)
+  - overlays: 화면에서 도면 위에 표시할 사각형
+  - table   : 화면 아래쪽 표에 보여줄 내용 (행을 누르면 도면에서 그 위치 강조)
+  - 함수 안에서 예외가 나도 프로그램은 멈추지 않고 그 항목만 "fail" 로 표시됩니다.
 """
+
+from __future__ import annotations
 
 import argparse
 import glob
 import os
 import sys
+import traceback
+from dataclasses import dataclass, field
+from typing import Any, Callable
 
 import pymupdf
 
 from coordinates import COORDINATES
 from partlist import PartListNotFound, find_part_list, save_debug_image
 
-PART_LIST_KEY = "part list"   # coordinates.py 에 저장한 이름
+
+# =====================================================================
+# 결과 형식
+# =====================================================================
+@dataclass
+class Overlay:
+    """도면 위에 표시할 사각형. 좌표는 PyMuPDF 원본 페이지 좌표(pt)."""
+    page: int                      # 0부터 시작하는 페이지 번호
+    rect: pymupdf.Rect
+    color: str = "#e03131"
+    width: int = 2
+    label: str = ""
+
+
+@dataclass
+class TableData:
+    columns: list[str]
+    rows: list[list[str]]
+    row_overlays: list[Overlay | None] = field(default_factory=list)   # rows 와 같은 순서
+
+
+@dataclass
+class CheckResult:
+    status: str                    # "ok" | "warn" | "fail"
+    summary: str
+    details: list[str] = field(default_factory=list)
+    overlays: list[Overlay] = field(default_factory=list)
+    table: TableData | None = None
+    data: Any = None               # 다음 검토 항목에서 쓸 원본 데이터
+    name: str = ""                 # check() 가 채움
+
+
+STATUS_TEXT = {"ok": "통과", "warn": "확인 필요", "fail": "실패"}
+
+
+# =====================================================================
+# 검토 상황(열린 도면 + 앞선 결과)
+# =====================================================================
+@dataclass
+class ReviewContext:
+    doc: pymupdf.Document
+    pdf_path: str
+    results: dict[str, CheckResult] = field(default_factory=dict)
+
+    def page(self, key: str) -> pymupdf.Page:
+        n = COORDINATES[key]["page"]
+        return self.doc[min(n, self.doc.page_count) - 1]
+
+    def region(self, key: str) -> tuple[pymupdf.Page, pymupdf.Rect]:
+        """
+        coordinates.py 의 영역을 지금 도면에 맞춰 (페이지, Rect)로 돌려준다.
+        좌표를 찍은 도면과 용지 크기가 같으면 pt 좌표 그대로, 다르면 비율(norm)로 환산.
+        """
+        c = COORDINATES[key]
+        page = self.page(key)
+        r = page.rect * page.derotation_matrix          # 회전 전 원본 페이지 크기
+        w, h = abs(r.width), abs(r.height)
+        sw, sh = c["page_size"]
+        if c["type"] == "point":
+            x, y = c["point"] if (abs(w - sw) < 1 and abs(h - sh) < 1) else (c["norm"][0] * w, c["norm"][1] * h)
+            return page, pymupdf.Rect(x, y, x, y)
+        if abs(w - sw) < 1 and abs(h - sh) < 1:
+            return page, pymupdf.Rect(c["rect"])
+        nx0, ny0, nx1, ny1 = c["norm"]
+        return page, pymupdf.Rect(nx0 * w, ny0 * h, nx1 * w, ny1 * h)
+
+
+# =====================================================================
+# 검토 항목 등록
+# =====================================================================
+CHECKS: list[tuple[str, Callable[[ReviewContext], CheckResult]]] = []
+
+
+def check(name: str):
+    def deco(fn):
+        CHECKS.append((name, fn))
+        return fn
+    return deco
 
 
 # ---------------------------------------------------------------------
-# 좌표 맞추기
+# 1. Part list 읽기
 # ---------------------------------------------------------------------
-def region(page: pymupdf.Page, key: str) -> pymupdf.Rect:
-    """
-    coordinates.py 의 영역을 지금 열린 도면 페이지에 맞춰 돌려준다.
-    좌표를 찍은 도면과 용지 크기가 같으면 저장한 pt 좌표를 그대로 쓰고,
-    다르면 비율(norm)로 환산한다.
-    """
-    c = COORDINATES[key]
-    r = page.rect * page.derotation_matrix          # 회전 전 원본 페이지 크기
-    w, h = abs(r.width), abs(r.height)
-    sw, sh = c["page_size"]
-    if abs(w - sw) < 1 and abs(h - sh) < 1:
-        return pymupdf.Rect(c["rect"])
-    nx0, ny0, nx1, ny1 = c["norm"]
-    return pymupdf.Rect(nx0 * w, ny0 * h, nx1 * w, ny1 * h)
+PART_LIST = "Part list 읽기"
+PART_LIST_KEY = "part list"        # coordinates.py 에 저장한 이름
 
 
-def page_of(doc: pymupdf.Document, key: str) -> pymupdf.Page:
-    n = COORDINATES[key]["page"]
-    return doc[min(n, doc.page_count) - 1]
-
-
-# ---------------------------------------------------------------------
-# 검토 항목
-# ---------------------------------------------------------------------
-def check_part_list(doc, pdf_path, debug=False):
-    """Part list 표를 찾아 품목 행을 읽는다."""
-    page = page_of(doc, PART_LIST_KEY)
+@check(PART_LIST)
+def check_part_list(ctx: ReviewContext) -> CheckResult:
+    page, header = ctx.region(PART_LIST_KEY)
     try:
-        table = find_part_list(page, region(page, PART_LIST_KEY))
+        table = find_part_list(page, header)
     except PartListNotFound as e:
-        print(f"  [실패] {e}")
-        return None
+        return CheckResult("fail", "part list 표를 찾지 못했습니다.", details=str(e).splitlines(),
+                           overlays=[Overlay(page.number, header, "#e03131", 2, "part list 기준 위치")])
 
-    print(f"  표 위치 : {tuple(round(v, 1) for v in table.rect)}  ({table.method} 방식)")
-    print(f"  열      : {table.header}")
-    print(f"  품목 수 : {table.row_count}")
-    for i, row in enumerate(table.rows, 1):
-        print(f"    {i:>2}. " + " | ".join(f"{k}={v}" for k, v in row.items()))
+    pn = page.number
+    overlays = [Overlay(pn, table.rect, "#e03131", 2, f"part list ({table.row_count}행)"),
+                Overlay(pn, table.header_rect, "#2f9e44", 2, "")]
+    rows = [list(r.values()) for r in table.rows]
+    row_overlays = [Overlay(pn, rr, "#f08c00", 3, f"{i}행") for i, rr in enumerate(table.row_rects, 1)]
 
-    if debug:
-        out = os.path.splitext(pdf_path)[0] + "_partlist.png"
-        save_debug_image(page, table, out)
-        print(f"  확인용 그림 저장: {out}")
-    return table
+    details = [
+        f"페이지 {pn + 1}, 표 영역 {tuple(round(v, 1) for v in table.rect)} pt",
+        f"찾은 방식: {'PDF 선(벡터)' if table.method == 'vector' else '이미지 픽셀(raster)'}",
+        f"열: {table.header}",
+        f"품목 행 수: {table.row_count} (제목 줄 바로 위 행부터 1, 2, 3 ...)",
+    ]
+    status, summary = "ok", f"품목 {table.row_count}행을 읽었습니다."
+    if table.row_count == 0:
+        status, summary = "warn", "제목 줄은 찾았지만 품목 행이 없습니다."
+    elif table.method == "raster":
+        status = "warn"
+        summary += " (선이 이미지라 글자는 읽지 못함 — OCR 필요)"
+    elif any(not any(r) for r in rows):
+        status = "warn"
+        empty = [i for i, r in enumerate(rows, 1) if not any(r)]
+        details.append(f"글자가 하나도 없는 행: {empty}")
+        summary += f" 빈 행 {len(empty)}개 확인 필요."
 
-
-# 앞으로 검토 항목은 여기에 함수로 추가 (이름, 함수)
-CHECKS = [
-    ("Part list 읽기", check_part_list),
-]
+    return CheckResult(status, summary, details=details, overlays=overlays,
+                       table=TableData(table.header, rows, row_overlays), data=table)
 
 
 # ---------------------------------------------------------------------
-def review(pdf_path, debug=False):
+# 다음 검토 항목은 여기 아래에 @check(...) 로 추가
+# ---------------------------------------------------------------------
+
+
+# =====================================================================
+# 실행
+# =====================================================================
+def run_review(doc: pymupdf.Document, pdf_path: str = "") -> list[CheckResult]:
+    ctx = ReviewContext(doc, pdf_path)
+    out = []
+    for name, fn in CHECKS:
+        try:
+            res = fn(ctx)
+        except Exception as e:   # 한 항목이 실패해도 나머지는 계속
+            res = CheckResult("fail", f"오류: {e}", details=traceback.format_exc().splitlines())
+        res.name = name
+        ctx.results[name] = res
+        out.append(res)
+    return out
+
+
+def reference_overlays(doc: pymupdf.Document) -> list[Overlay]:
+    """coordinates.py 에 저장된 기준 영역 전부 (화면에서 회색 점선으로 표시)."""
+    ctx = ReviewContext(doc, "")
+    out = []
+    for key in COORDINATES:
+        try:
+            page, rect = ctx.region(key)
+        except Exception:
+            continue
+        out.append(Overlay(page.number, rect, "#868e96", 1, key))
+    return out
+
+
+def _print(results, pdf_path, debug):
     print(f"\n=== {os.path.basename(pdf_path)} ===")
-    with pymupdf.open(pdf_path) as doc:
-        results = {}
-        for name, fn in CHECKS:
-            print(f"\n[{name}]")
-            results[name] = fn(doc, pdf_path, debug=debug)
-    return results
+    for r in results:
+        print(f"\n[{STATUS_TEXT[r.status]}] {r.name}: {r.summary}")
+        for d in r.details:
+            print(f"    {d}")
+        if r.table:
+            for i, row in enumerate(r.table.rows, 1):
+                print(f"    {i:>3}. " + " | ".join(f"{c}={v}" for c, v in zip(r.table.columns, row)))
+    pl = next((r for r in results if r.name == PART_LIST and r.data), None)
+    if debug and pl:
+        with pymupdf.open(pdf_path) as doc:
+            out = os.path.splitext(pdf_path)[0] + "_partlist.png"
+            page = ReviewContext(doc, pdf_path).page(PART_LIST_KEY)
+            save_debug_image(page, pl.data, out)
+            print(f"\n  확인용 그림 저장: {out}")
 
 
 def main():
-    ap = argparse.ArgumentParser(description="도면 PDF 검토")
+    ap = argparse.ArgumentParser(description="도면 PDF 검토 (글자 출력)")
     ap.add_argument("path", help="PDF 파일 또는 PDF가 들어 있는 폴더")
-    ap.add_argument("--debug", action="store_true", help="찾은 영역을 표시한 PNG 저장")
+    ap.add_argument("--debug", action="store_true", help="part list 확인용 PNG 저장")
     args = ap.parse_args()
 
-    if os.path.isdir(args.path):
-        files = sorted(glob.glob(os.path.join(args.path, "*.pdf")))
-    else:
-        files = [args.path]
+    files = sorted(glob.glob(os.path.join(args.path, "*.pdf"))) if os.path.isdir(args.path) else [args.path]
     if not files:
         sys.exit("PDF 파일이 없습니다.")
     for f in files:
-        review(f, debug=args.debug)
+        with pymupdf.open(f) as doc:
+            results = run_review(doc, f)
+        _print(results, f, args.debug)
 
 
 if __name__ == "__main__":

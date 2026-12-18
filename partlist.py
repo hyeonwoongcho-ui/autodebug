@@ -42,6 +42,7 @@ class PartListTable:
     row_ys: list[float]                   # 행 경계 y (위 → 아래, 마지막 두 개가 제목 줄)
     header: list[str]                     # 제목 줄 각 칸 글자
     rows: list[dict] = field(default_factory=list)  # 품목 행: 제목 줄에 가까운 것부터(아래 → 위)
+    row_rects: list[pymupdf.Rect] = field(default_factory=list)  # rows 와 같은 순서의 행 영역
     method: str = "vector"                # 'vector' 또는 'raster'
 
     @property
@@ -240,10 +241,13 @@ def find_part_list(page: pymupdf.Page, header_rect, *, allow_raster=True) -> Par
         head = texts[-1]
         keys = [h or f"col{i + 1}" for i, h in enumerate(head)]
         rows = [dict(zip(keys, r)) for r in reversed(texts[:-1])]   # 제목 줄 바로 위 행부터
+        row_rects = [pymupdf.Rect(col_xs[0], row_ys[i], col_xs[-1], row_ys[i + 1])
+                     for i in reversed(range(len(row_ys) - 2))]
         return PartListTable(
             rect=pymupdf.Rect(col_xs[0], row_ys[0], col_xs[-1], row_ys[-1]),
             header_rect=pymupdf.Rect(col_xs[0], row_ys[-2], col_xs[-1], row_ys[-1]),
-            col_xs=col_xs, row_ys=row_ys, header=head, rows=rows, method=name,
+            col_xs=col_xs, row_ys=row_ys, header=head, rows=rows, row_rects=row_rects,
+            method=name,
         )
     raise PartListNotFound("Part list 표를 찾지 못했습니다.\n  " + "\n  ".join(errors))
 

@@ -27,19 +27,48 @@ page = pymupdf.open("도면.pdf")[c["page"] - 1]
 print(page.get_text("text", clip=pymupdf.Rect(c["rect"])))
 ```
 
-## review.py — 도면 검토
+## review_app.py — 도면 검토 프로그램 (화면)
+
+```
+python review_app.py              # 실행 후 [PDF 열기] (Ctrl+O)
+python review_app.py 도면.pdf      # 바로 열고 검토
+```
+
+- PDF를 열면 등록된 검토 항목을 모두 실행하고, 결과(통과 / 확인 필요 / 실패)를 오른쪽에 보여줍니다.
+- 항목을 고르면 도면에서 해당 위치를 강조하고, 아래 표(예: part list 품목)에서 행을 고르면 그 행을 강조합니다.
+- `기준 영역 표시`: coordinates.py에 찍어 둔 영역을 회색 점선으로 표시합니다.
+- F5: 다시 검토 / Ctrl+휠: 확대·축소 / 휠 버튼 드래그: 화면 이동
+- (선택) `pip install tkinterdnd2` 를 하면 PDF를 창에 끌어다 놓아 열 수 있습니다.
+
+## review.py — 검토 엔진 (글자 출력)
 
 ```
 python review.py 도면.pdf            # 검토 결과 출력
-python review.py 도면.pdf --debug    # + 찾은 영역을 색칠한 PNG 저장 (<pdf이름>_partlist.png)
-python review.py 도면폴더 --debug    # 폴더 안 PDF 전부
+python review.py 도면.pdf --debug    # + part list 확인용 PNG 저장 (<pdf이름>_partlist.png)
+python review.py 도면폴더            # 폴더 안 PDF 전부
 ```
 
 | 파일 | 역할 |
 |---|---|
 | `coordinates.py` | 기준 좌표 (pdf_coord_picker.py로 생성) |
 | `partlist.py` | part list 표 찾기: 제목 줄부터 위로 표 테두리가 끝나는 곳까지 스캔, 칸별 텍스트 읽기 |
-| `review.py` | 실행 파일. 검토 항목은 `CHECKS` 목록에 함수로 추가 |
+| `review.py` | 검토 항목 모음 + 실행. 화면/글자 출력 모두 여기 항목을 사용 |
+| `review_app.py` | 검토 화면 |
+| `pdf_viewer.py` | PDF 보기 위젯 (확대/축소, 영역 표시) |
+
+### 검토 항목 추가하기
+
+`review.py`의 "다음 검토 항목은 여기 아래에" 부분에 함수를 추가하면 화면에도 자동으로 나타납니다.
+
+```python
+@check("REVISION 표시 확인")
+def check_revision(ctx):
+    page, rect = ctx.region("REVISION")             # coordinates.py 이름
+    part_list = ctx.results[PART_LIST].data          # 앞 항목 결과도 사용 가능
+    ...
+    return CheckResult("ok", "한 줄 요약", details=[...],
+                       overlays=[Overlay(page.number, rect, "#1971c2", 2, "REVISION")])
+```
 
 Part list는 PDF의 벡터 선으로 찾고, 선이 이미지뿐인 스캔 도면이면 렌더링한 그림의 검은 픽셀 줄로 찾습니다
 (스캔 도면은 글자 레이어가 없어 칸 내용은 비어 나옵니다). 감지 기준값은 `partlist.py` 맨 위 상수로 조정합니다.
