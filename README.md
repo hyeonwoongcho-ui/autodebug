@@ -51,6 +51,7 @@ python review.py 도면폴더            # 폴더 안 PDF 전부
 | 파일 | 역할 |
 |---|---|
 | `coordinates.py` | 기준 좌표 (pdf_coord_picker.py로 생성) |
+| `numberbox.py` | 도면 안의 숫자가 든 네모 칸 찾기 |
 | `partlist.py` | part list 표 찾기: 제목 줄부터 위로 표 테두리가 끝나는 곳까지 스캔, 칸별 텍스트 읽기 |
 | `review.py` | 검토 항목 모음 + 실행. 화면/글자 출력 모두 여기 항목을 사용 |
 | `review_app.py` | 검토 화면 |
@@ -61,7 +62,7 @@ python review.py 도면폴더            # 폴더 안 PDF 전부
 | 항목 | 내용 | 쓰는 좌표 |
 |---|---|---|
 | Part list 읽기 | 제목 줄부터 위로 표를 찾아 품목 행을 읽음 | `part list` |
-| Part list 번호 도면 표기 | part list의 No.가 도면 영역에 모두 적혀 있는지 (①, (3), 03 같은 표기도 인정) | `도면` |
+| Part list 번호 ↔ 도면 번호 네모 | part list 위쪽(도면 영역)에서 숫자가 든 네모 칸을 찾아 part list No.와 양방향 대조 (도면에 없는 번호 / part list에 없는 번호) | `part list` (도면 영역은 자동) |
 
 ### 검토 항목 추가하기
 

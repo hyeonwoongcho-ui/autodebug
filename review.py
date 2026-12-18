@@ -38,6 +38,7 @@ from typing import Any, Callable
 import pymupdf
 
 from coordinates import COORDINATES
+from numberbox import find_number_boxes, norm_no
 from partlist import PartListNotFound, find_part_list, save_debug_image
 
 
@@ -165,41 +166,26 @@ def check_part_list(ctx: ReviewContext) -> CheckResult:
 
 
 # ---------------------------------------------------------------------
-# 2. Part list 번호가 도면에 모두 있는지
+# 2. Part list 번호 ↔ 도면 번호 네모 대조
 # ---------------------------------------------------------------------
-PART_NUMBERS = "Part list 번호 도면 표기"
-DRAWING_KEY = "도면"               # coordinates.py 에 저장한 도면 영역 이름
-
-_CIRCLED = {chr(0x2460 + i): str(i + 1) for i in range(20)}          # ①~⑳ → 1~20
-_STRIP = "()[]{}<>.,:;'\"#*-_ "
+PART_NUMBERS = "Part list 번호 ↔ 도면 번호 네모"
+DRAWING_GAP = 1.0      # part list 윗선과 도면 영역 사이 여백 (pt)
 
 
-def _norm_no(text: str) -> str:
-    """번호 표기를 비교하기 쉽게: '(3)', '3.', '03', '③' → '3'"""
-    t = "".join(_CIRCLED.get(ch, ch) for ch in text.strip()).strip(_STRIP)
-    return str(int(t)) if t.isdigit() else t.upper()
+def drawing_region(page: pymupdf.Page, table) -> pymupdf.Rect:
+    """
+    도면 영역 = part list 바로 위 ~ 페이지 맨 위, 가로는 part list 폭.
+    (part list 가 위로 쌓이면 도면 영역은 그만큼 자동으로 줄어든다)
+    """
+    top = (page.rect * page.derotation_matrix).normalize().y0
+    return pymupdf.Rect(table.rect.x0, top, table.rect.x1, table.rect.y0 - DRAWING_GAP)
 
 
 def _no_column(header: list[str]) -> int:
     for i, h in enumerate(header):
-        if _norm_no(h).replace(" ", "") in ("NO", "NO.", "번호", "품번", "ITEM"):
+        if norm_no(h).replace(" ", "") in ("NO", "NO.", "번호", "품번", "ITEM"):
             return i
     return 0
-
-
-def _words_by_no(page, exclude=()):
-    """페이지 글자 중 번호로 볼 수 있는 단어 -> {번호: [Rect, ...]} (exclude 영역 안의 글자는 제외)"""
-    out = {}
-    for w in page.get_text("words"):
-        r = pymupdf.Rect(w[:4])
-        center = pymupdf.Point((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2)
-        if any(center in ex for ex in exclude):
-            continue
-        for part in w[4].replace(",", " ").split():       # '1,2' 처럼 붙어 있는 경우
-            n = _norm_no(part)
-            if n:
-                out.setdefault(n, []).append(r)
-    return out
 
 
 @check(PART_NUMBERS)
@@ -208,66 +194,89 @@ def check_part_numbers(ctx: ReviewContext) -> CheckResult:
     if not pl or not pl.data:
         return CheckResult("fail", "part list를 읽지 못해서 검토할 수 없습니다.")
     table = pl.data
-    page, drawing = ctx.region(DRAWING_KEY)
+    page = ctx.page(PART_LIST_KEY)
     pn = page.number
+    region = drawing_region(page, table)
+    boxes, loose = find_number_boxes(page, region)
+
+    by_no: dict[str, list] = {}
+    for b in boxes:
+        by_no.setdefault(b.number, []).append(b)
+    loose_by_no: dict[str, list] = {}
+    for l in loose:
+        loose_by_no.setdefault(l["number"], []).append(l)
 
     col = _no_column(table.header)
-    in_drawing = _words_by_no(page, exclude=[table.rect])
-    in_drawing = {n: [r for r in rs if r.intersects(drawing)] for n, rs in in_drawing.items()}
-    elsewhere = _words_by_no(page, exclude=[table.rect, drawing])
-
-    rows, row_ovs, found_ovs = [], [], []
-    missing, outside, blank = [], [], []
+    rows, row_ovs = [], []
+    pl_numbers, missing, text_only, blank, absent = set(), [], [], [], []
     for i, row in enumerate(table.rows):
         cells = list(row.values())
         raw = cells[col] if col < len(cells) else ""
-        no = _norm_no(raw)
+        no = norm_no(raw)
         desc = " / ".join(c for j, c in enumerate(cells) if j != col and c)[:60]
         if not no:
             blank.append(i + 1)
-            rows.append([raw, desc, "-", "번호 없음"])
+            rows.append([raw, desc, "-", "번호 칸 비어 있음"])
             row_ovs.append(Overlay(pn, table.row_rects[i], "#e67700", 3, "번호 없음"))
             continue
-        hits = in_drawing.get(no, [])
+        pl_numbers.add(no)
+        hits = by_no.get(no, [])
         if hits:
             rows.append([raw, desc, str(len(hits)), "있음"])
-            found_ovs += [Overlay(pn, r + (-2, -2, 2, 2), "#2f9e44", 2, "") for r in hits]
-            row_ovs.append(Overlay(pn, hits[0] + (-3, -3, 3, 3), "#2f9e44", 3, f"No.{raw}"))
-        elif elsewhere.get(no):
-            outside.append(raw)
-            r = elsewhere[no][0]
-            rows.append([raw, desc, "0", "도면 영역 밖에만 있음"])
-            row_ovs.append(Overlay(pn, r + (-3, -3, 3, 3), "#e67700", 3, f"No.{raw} (영역 밖)"))
+            row_ovs.append(Overlay(pn, hits[0].rect + (-3, -3, 3, 3), "#2f9e44", 3, f"No.{raw}"))
+        elif loose_by_no.get(no):
+            text_only.append(raw)
+            absent.append(raw)
+            rows.append([raw, desc, "0", "없음 (네모 없이 숫자만 있음)"])
+            row_ovs.append(Overlay(pn, loose_by_no[no][0]["rect"] + (-3, -3, 3, 3), "#e03131", 3,
+                                   f"No.{raw} 네모 없음"))
         else:
             missing.append(raw)
+            absent.append(raw)
             rows.append([raw, desc, "0", "없음"])
             row_ovs.append(Overlay(pn, table.row_rects[i], "#e03131", 3, f"No.{raw} 도면에 없음"))
 
-    total = len(table.rows)
+    # 도면에는 있는데 part list 에 없는 번호
+    extra = sorted((n for n in by_no if n not in pl_numbers), key=lambda s: (len(s), s))
+    for n in extra:
+        rows.append([n, "(part list에 없음)", str(len(by_no[n])), "도면에만 있음"])
+        row_ovs.append(Overlay(pn, by_no[n][0].rect + (-3, -3, 3, 3), "#e03131", 3, f"No.{n} part list에 없음"))
+
     details = [
-        f"도면 영역('{DRAWING_KEY}'): {tuple(round(v, 1) for v in drawing)} pt, 번호 열: '{table.header[col] if table.header else col + 1}'",
-        f"품목 {total}개 중 도면에 있음 {total - len(missing) - len(outside) - len(blank)}개",
+        f"도면 영역 (part list 위쪽): {tuple(round(v, 1) for v in region)} pt",
+        f"찾은 번호 네모 {len(boxes)}개: {', '.join(b.text for b in sorted(boxes, key=lambda b: (b.rect.y0, b.rect.x0))) or '없음'}",
+        f"part list 번호 {len(pl_numbers)}개: {', '.join(sorted(pl_numbers, key=lambda s: (len(s), s))) or '없음'}",
     ]
-    if missing:
-        details.append(f"도면에 없는 번호: {', '.join(missing)}")
-    if outside:
-        details.append(f"도면 영역 밖에서만 발견된 번호: {', '.join(outside)} (도면 영역 좌표가 좁은지 확인)")
+    if missing or text_only:
+        details.append(f"도면 네모에 없는 part list 번호: {', '.join(absent)}")
+    if text_only:
+        details.append(f"  └ 이 중 네모 없이 숫자 글자로만 있는 번호: {', '.join(text_only)}")
+    if extra:
+        details.append(f"part list에 없는 도면 번호: {', '.join(extra)}")
     if blank:
-        details.append(f"번호 칸이 비어 있는 행: {blank}")
-    if not page.get_text("words", clip=drawing):
+        details.append(f"번호 칸이 비어 있는 part list 행: {blank}")
+    if not page.get_text("words", clip=region):
         details.append("도면 영역에서 글자를 하나도 읽지 못했습니다. 글자가 선으로 그려진(외곽선화된) 도면일 수 있습니다.")
 
-    if missing:
-        status, summary = "fail", f"도면에 없는 번호 {len(missing)}개: {', '.join(missing)}"
-    elif outside or blank:
-        status, summary = "warn", "모든 번호를 찾았지만 확인할 것이 있습니다."
+    problems = []
+    if missing or text_only:
+        problems.append(f"도면에 없음 {', '.join(absent)}")
+    if extra:
+        problems.append(f"part list에 없음 {', '.join(extra)}")
+    if problems:
+        status, summary = "fail", "번호 불일치 — " + " / ".join(problems)
+    elif blank:
+        status, summary = "warn", f"번호는 모두 맞지만 번호 칸이 빈 행이 {len(blank)}개 있습니다."
     else:
-        status, summary = "ok", f"part list 번호 {total}개가 도면에 모두 있습니다."
+        status, summary = "ok", f"part list 번호 {len(pl_numbers)}개와 도면 번호 네모가 모두 일치합니다."
 
-    overlays = [Overlay(pn, drawing, "#1971c2", 2, "도면 영역")] + found_ovs
+    overlays = [Overlay(pn, region, "#1971c2", 2, "도면 영역")]
+    overlays += [Overlay(pn, b.rect + (-1.5, -1.5, 1.5, 1.5),
+                         "#2f9e44" if b.number in pl_numbers else "#e03131", 2, "") for b in boxes]
     overlays += [o for o, r in zip(row_ovs, rows) if r[3] != "있음"]
     return CheckResult(status, summary, details=details, overlays=overlays,
-                       table=TableData(["No.", "품목", "도면 표기 수", "결과"], rows, row_ovs))
+                       table=TableData(["No.", "품목", "도면 네모 수", "결과"], rows, row_ovs),
+                       data={"region": region, "boxes": boxes})
 
 
 # ---------------------------------------------------------------------
