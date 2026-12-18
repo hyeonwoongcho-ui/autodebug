@@ -26,3 +26,20 @@ c = COORDINATES["표제란"]
 page = pymupdf.open("도면.pdf")[c["page"] - 1]
 print(page.get_text("text", clip=pymupdf.Rect(c["rect"])))
 ```
+
+## review.py — 도면 검토
+
+```
+python review.py 도면.pdf            # 검토 결과 출력
+python review.py 도면.pdf --debug    # + 찾은 영역을 색칠한 PNG 저장 (<pdf이름>_partlist.png)
+python review.py 도면폴더 --debug    # 폴더 안 PDF 전부
+```
+
+| 파일 | 역할 |
+|---|---|
+| `coordinates.py` | 기준 좌표 (pdf_coord_picker.py로 생성) |
+| `partlist.py` | part list 표 찾기: 제목 줄부터 위로 표 테두리가 끝나는 곳까지 스캔, 칸별 텍스트 읽기 |
+| `review.py` | 실행 파일. 검토 항목은 `CHECKS` 목록에 함수로 추가 |
+
+Part list는 PDF의 벡터 선으로 찾고, 선이 이미지뿐인 스캔 도면이면 렌더링한 그림의 검은 픽셀 줄로 찾습니다
+(스캔 도면은 글자 레이어가 없어 칸 내용은 비어 나옵니다). 감지 기준값은 `partlist.py` 맨 위 상수로 조정합니다.
