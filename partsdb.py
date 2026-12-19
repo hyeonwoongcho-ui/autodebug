@@ -167,7 +167,7 @@ class PartsDb:
         Specification 글자에서 DB 품번을 찾는다.
           1) 글자 전체(공백 제거·대문자)가 품번과 같으면 그 부품
           2) 아니면 글자 안에 들어 있는 DB 품번 중 가장 긴 것
-             - 품번 글자 사이의 공백·'-' 차이는 무시 ('09 33 016 2602' = '09330162602', '39-01-2040' = '39012040')
+             - 품번 글자 사이의 공백·'-'·'.' 차이는 무시 ('09 33 016 2602' = '09330162602', '39-01-2040' = '39012040')
              - 숫자 품번 앞의 0 은 무시 (Molex 10자리 표기 '0039012040' = '39-01-2040')
              - 품번 앞뒤가 다른 글자/숫자에 붙어 있으면 인정하지 않음
         """
@@ -310,9 +310,9 @@ class PartsDb:
 
 def _key_pattern(key: str) -> re.Pattern:
     chars = [c for c in key if c.isalnum()]
-    body = r"[\s\-]*".join(re.escape(c) for c in chars)
+    body = r"[\s\-.]*".join(re.escape(c) for c in chars)
     if chars[0].isdigit():
-        pre = r"(?<![0-9])(?:0[\s\-]*)*"          # 앞쪽 0 허용, 바로 앞이 숫자면 안 됨 (글자는 허용: 'HARTING09…')
+        pre = r"(?<![0-9])(?:0[\s\-.]*)*"          # 앞쪽 0 허용, 바로 앞이 숫자면 안 됨 (글자는 허용: 'HARTING09…')
     else:
         pre = r"(?<![0-9A-Z])"
     post = r"(?![0-9])" if chars[-1].isdigit() else r"(?![0-9A-Z])"

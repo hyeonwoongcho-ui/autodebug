@@ -84,10 +84,10 @@ python review.py 도면폴더            # 폴더 안 PDF 전부
 - 전선은 Specification의 `1.5 SQ` 같은 표기, 케이블 외경은 `Ø12`, `OD 12mm`, `외경 12` 표기를 읽습니다.
 - 품번 하나만 확인: `python partsdb.py "09 33 016 2602" "09 33 000 6104"`
 - 다른 엑셀 파일을 쓰려면 환경 변수 `HARNESS_PARTS_DB` 에 경로를 넣으세요.
-- 현재 내용(품번 약 1,270개): HARTING Han(인서트·후드·하우징·컨택트), ILME CNE, Amphenol C146 인서트, LAPP SKINTOP·HARTING 글랜드,
-  전선 대 전선 커넥터(`Connectors` 시트) Molex Mini-Fit Jr.·Micro-Fit 3.0·KK 254, TE DEUTSCH DT·DTM·DTP·MATE-N-LOK, Amphenol AT와 각 컨택트·쐐기(웨지록).
+- 현재 내용(품번 약 1,760개): HARTING Han(인서트·후드·하우징·컨택트), ILME CNE, Amphenol C146 인서트, LAPP SKINTOP·HARTING 글랜드,
+  전선 대 전선 커넥터(`Connectors` 시트) Molex Mini-Fit Jr.·Micro-Fit 3.0·KK 254, TE DEUTSCH DT·DTM·DTP·MATE-N-LOK, Amphenol AT, JST XH·PH·EH·VH·ZH·SH·GH·PA(하우징·헤더)와 각 컨택트·쐐기(웨지록).
   각 행에 출처와 신뢰도(A 제품 페이지 확인 / B 카탈로그 추출 / C 추론 / D 제3자)가 있습니다.
-- 품번 찾기는 공백·`-` 차이와 Molex 10자리 표기 앞의 0을 무시합니다 (`39-01-2040` = `0039012040`).
+- 품번 찾기는 공백·`-`·`.` 차이와 Molex 10자리 표기 앞의 0을 무시합니다 (`39-01-2040` = `0039012040`).
 
 ### Digi-Key API 키 설정 (부품 조립/체결 사양 검토용)
 
