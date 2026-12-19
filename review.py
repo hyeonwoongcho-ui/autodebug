@@ -39,6 +39,7 @@ import pymupdf
 
 from coordinates import COORDINATES
 import digikey
+import partsdb
 from assembly import PartRef, adjacent_pairs, check_pair, groups_from_pairs, union_rect
 from numberbox import find_number_boxes, norm_no
 from partlist import PartListNotFound, find_part_list, save_debug_image
@@ -304,6 +305,8 @@ def check_assembly(ctx: ReviewContext) -> CheckResult:
     pn = ctx.page(PART_LIST_KEY).number
 
     dk = digikey.client()
+    pdb = partsdb.db()
+    pdb.load()                                          # 엑셀이 바뀌었으면 다시 읽음
 
     # 번호 → Specification
     no_col, spec_col = _no_column(table.header), _spec_column(table.header)
@@ -320,20 +323,24 @@ def check_assembly(ctx: ReviewContext) -> CheckResult:
     if not groups:
         return CheckResult("ok", "서로 붙어 있는 번호 네모가 없습니다 (조립 묶음 없음).")
 
-    # 묶음에 들어 있는 부품만 Digi-Key 에서 조회
+    # 묶음에 들어 있는 부품만: 내장 부품 DB에서 먼저 찾고, 없으면 Digi-Key 에서 조회
     refs, dk_error = [], ""
     for i, b in enumerate(boxes):
         spec = spec_by_no.get(b.number, "")
         ref = PartRef(b.number, spec, None)
-        if i in group_of and spec and dk.configured and not dk_error:
+        if i in group_of and spec:
+            ref.db = pdb.find(spec)
+        if ref.db or i not in group_of or not spec:
+            pass
+        elif dk.configured and not dk_error:
             try:
                 ref.part = dk.find_part(spec)
             except digikey.DigiKeyError as e:
                 dk_error = ref.error = str(e)
-        elif i in group_of and dk_error:
+        elif dk_error:
             ref.error = "이전 조회 오류로 건너뜀"
-        elif i in group_of and spec and not dk.configured:
-            ref.error = "Digi-Key API 키 없음"
+        else:
+            ref.error = "내장 DB에 없고 Digi-Key API 키 없음"
         refs.append(ref)
 
     rows, row_ovs, overlays = [], [], []
@@ -359,32 +366,41 @@ def check_assembly(ctx: ReviewContext) -> CheckResult:
         r = union_rect([boxes[i].rect for i in members]) + (-4, -4, 4, 4)
         overlays.append(Overlay(pn, r, color[group_status.get(g, "ok")], 2, f"묶음 {g}"))
 
-    not_found = sorted({r.no for i, r in enumerate(refs) if i in group_of and r.part is None and not r.error},
+    not_found = sorted({r.no for i, r in enumerate(refs) if i in group_of and r.part is None and r.db is None and not r.error},
                        key=lambda s: (len(s), s))
+    in_db = [r for i, r in enumerate(refs) if i in group_of and r.db]
+    need_dk = [r for i, r in enumerate(refs) if i in group_of and not r.db and r.spec]
     details = [
         f"붙어 있는 네모 묶음 {len(groups)}개, 맞닿은 부품 쌍 {len(pairs)}개",
         f"체결 가능 {counts['ok']} / 체결 불가 {counts['ng']} / 판정 불가 {counts['unknown']}",
     ]
-    if not dk.configured:
-        details.append("Digi-Key API 키가 없어 부품 사양을 조회하지 않았습니다. "
+    if pdb.error:
+        details.append(pdb.error)
+    else:
+        details.append(f"내장 부품 DB({os.path.basename(pdb.path)}, 부품 {len(pdb.parts)}개)에서 찾은 부품 {len(in_db)}개, "
+                       f"없어서 Digi-Key 로 넘긴 부품 {len(need_dk)}개")
+    if need_dk and not dk.configured and counts["unknown"]:
+        details.append("내장 DB에 없는 부품은 Digi-Key API 키가 없어 조회하지 않았습니다. "
                        "DIGIKEY_CLIENT_ID / DIGIKEY_CLIENT_SECRET 환경 변수를 설정하세요 (digikey.py 설명 참고).")
     if dk_error:
         details.append(f"Digi-Key 조회 오류: {dk_error}")
     if spec_col is None:
         details.append("part list에서 Specification 열을 찾지 못해 행 전체 글자로 부품을 검색했습니다.")
     if not_found:
-        details.append(f"Digi-Key에서 찾지 못한 번호: {', '.join(not_found)} (국내/사내 코드일 수 있음)")
+        details.append(f"내장 DB·Digi-Key에서 찾지 못한 번호: {', '.join(not_found)} (국내/사내 코드일 수 있음 → 엑셀에 추가하면 판정됨)")
     for gi, g in enumerate(groups, 1):
         details.append(f"묶음 {gi}: " + " + ".join(refs[i].label for i in g))
     for i, r in enumerate(refs):
-        if i in group_of and r.part:
+        if i in group_of and r.db:
+            details.append(f"  No.{r.no}: [내장 DB] {r.db.label} — {r.db.summary}")
+        elif i in group_of and r.part:
             p = r.part
             details.append(f"  No.{r.no}: {p.manufacturer} {p.mpn} — {p.category} — {p.description}  {p.url}")
 
     if counts["ng"]:
         status, summary = "fail", f"체결 불가 {counts['ng']}쌍이 있습니다."
-    elif not dk.configured:
-        status, summary = "warn", f"조립 묶음 {len(groups)}개 — Digi-Key API 키가 없어 사양 확인 못 함"
+    elif need_dk and not dk.configured and counts["unknown"]:
+        status, summary = "warn", f"조립 묶음 {len(groups)}개 — 내장 DB에 없는 부품이 있고 Digi-Key API 키가 없어 일부 확인 못 함"
     elif dk_error:
         status, summary = "warn", "Digi-Key 조회 오류로 사양 확인을 마치지 못했습니다."
     elif counts["unknown"]:

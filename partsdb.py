@@ -1,0 +1,353 @@
+"""
+내장 부품 데이터베이스 (오프라인)
+--------------------------------
+data/harness_parts_db.xlsx 를 읽어서, 인터넷 없이 부품 조립/체결 가능 여부를 판정한다.
+(커넥터 하우징·후드, 인서트, 컨택트(핀), 케이블 글랜드 — HARTING Han 계열 중심)
+
+  - 엑셀이 원본입니다. 부품을 추가하거나 고치려면 엑셀 시트에 행을 넣고 저장하면 됩니다.
+    (프로그램을 다시 켜거나 F5 로 다시 검토하면 바뀐 내용이 반영됩니다.)
+  - 다른 위치의 엑셀을 쓰려면 환경 변수 HARNESS_PARTS_DB 에 파일 경로를 넣으세요.
+  - 읽는 시트: Inserts, Contacts, Hoods_Housings, Glands, Others, Size_Map, Compat_Pairs
+    (1행 = 열 이름(영문), 2행 = 한글 설명, 3행부터 데이터)
+
+판정 순서 (두 부품 A, B)
+  1. Compat_Pairs 시트에 (A, B) 또는 (B, A) 행이 있으면 그 판정(OK / NG / 확인 필요)을 쓴다.
+     → 사내에서 확인한 조합은 이 시트에 행을 추가하면 그대로 반영된다.
+  2. 없으면 부품 종류에 맞는 규칙(Rules 시트 R01~R13)으로 비교한다.
+       인서트+인서트 : 같은 극 배열(mate_key) + 성별 반대
+       인서트+후드/하우징 : 크기(size) — Size_Map 의 '들어가는 인서트 크기'
+       인서트+컨택트 : 컨택트 계열(contact_series) + 성별 같음
+       후드+하우징 : 크기 + 계열군 + 잠금 방식(단일/이중 레버)
+       후드/하우징+글랜드 : 입구 나사(M20, M25, Pg16 …)
+       컨택트/인서트+전선 : 적용 전선 범위(mm²)
+       글랜드+케이블 : 케이블 외경 고정 범위(mm)
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import re
+from dataclasses import dataclass, field
+
+DEFAULT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "harness_parts_db.xlsx")
+SHEETS = {"Inserts": "인서트", "Contacts": "컨택트", "Hoods_Housings": None, "Glands": "글랜드", "Others": None}
+WIRE_TOL = 0.10            # 전선 규격 비교 여유 (10%)
+
+B_GROUP = {"Han B": "B", "Han M": "B", "Han EMC/B": "B", "Han B HMC": "B",
+           "Han A": "A", "Han EMC/A": "A", "Han HPR": "HPR", "Han-Compact": "Compact"}
+
+
+class PartsDbError(Exception):
+    pass
+
+
+def norm_code(s: str) -> str:
+    """조회 키: 공백 제거 + 대문자 (digikey.norm_code 와 같은 방식, '*' 표시 제거)"""
+    return re.sub(r"\s+", "", str(s or "")).upper().replace("*", "")
+
+
+@dataclass
+class DbPart:
+    pn: str                 # 조회 키 (pn_norm)
+    part_number: str        # 표기 품번
+    sheet: str
+    kind: str               # 인서트 / 컨택트 / 후드 / 하우징 / 글랜드 / 기타
+    row: dict = field(default_factory=dict)
+
+    def get(self, key, default=None):
+        v = self.row.get(key)
+        return default if v in (None, "") else v
+
+    @property
+    def manufacturer(self) -> str:
+        return self.get("manufacturer", "")
+
+    @property
+    def series(self) -> str:
+        return self.get("series", "")
+
+    @property
+    def label(self) -> str:
+        return f"{self.manufacturer} {self.part_number}".strip()
+
+    @property
+    def summary(self) -> str:
+        r, bits = self.row, [self.kind, self.series]
+        for k in ("name", "size", "gender", "contact_series", "thread", "locking_system", "description"):
+            if r.get(k):
+                bits.append(f"{k}={r[k]}")
+        if r.get("confidence"):
+            bits.append(f"신뢰도 {str(r['confidence'])[:1]}")
+        return ", ".join(str(b) for b in bits if b)
+
+
+def _kind(sheet: str, row: dict) -> str:
+    if sheet == "Hoods_Housings":
+        return "후드" if row.get("type") == "후드" else "하우징"
+    return SHEETS.get(sheet) or "기타"
+
+
+def _num(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+class PartsDb:
+    def __init__(self, path: str | None = None):
+        self.path = path or os.environ.get("HARNESS_PARTS_DB") or DEFAULT_PATH
+        self.parts: dict[str, DbPart] = {}
+        self.pairs: dict[tuple[str, str], tuple[str, str, str]] = {}
+        self.size_accept: dict[str, set[str]] = {}
+        self.error = ""
+        self._mtime = None
+        self._keys_by_len: list[str] = []
+
+    # ---------------- 읽기 ----------------
+    @property
+    def available(self) -> bool:
+        self.load()
+        return bool(self.parts)
+
+    def load(self, force=False):
+        try:
+            mtime = os.path.getmtime(self.path)
+        except OSError:
+            self.error = f"내장 부품 DB 파일이 없습니다: {self.path}"
+            self.parts.clear()
+            return
+        if not force and self._mtime == mtime:
+            return
+        try:
+            from openpyxl import load_workbook
+        except ImportError:
+            self.error = "openpyxl 이 설치되어 있지 않아 내장 부품 DB를 읽지 못했습니다 (pip install openpyxl)."
+            return
+        try:
+            wb = load_workbook(self.path, read_only=True, data_only=True)
+        except Exception as e:                       # noqa: BLE001
+            self.error = f"내장 부품 DB를 열지 못했습니다: {e}"
+            return
+        parts, pairs, accept = {}, {}, {}
+        try:
+            for sheet in SHEETS:
+                if sheet not in wb.sheetnames:
+                    continue
+                for row in _rows(wb[sheet]):
+                    key = norm_code(row.get("pn_norm") or row.get("part_number"))
+                    if key:
+                        parts[key] = DbPart(key, str(row.get("part_number") or key), sheet, _kind(sheet, row), row)
+            if "Compat_Pairs" in wb.sheetnames:
+                for row in _rows(wb["Compat_Pairs"]):
+                    a, b = norm_code(row.get("pn_a")), norm_code(row.get("pn_b"))
+                    if a and b:
+                        v = (str(row.get("verdict") or "").strip(), str(row.get("reason") or ""), str(row.get("rule_id") or ""))
+                        pairs[(a, b)] = v
+                        pairs.setdefault((b, a), v)
+            if "Size_Map" in wb.sheetnames:
+                for row in _rows(wb["Size_Map"]):
+                    hs = str(row.get("hood_size") or "").strip()
+                    acc = str(row.get("accepts_insert_sizes") or "")
+                    if hs:
+                        accept[hs] = {s.strip() for s in acc.split("+") if s.strip()}
+        finally:
+            wb.close()
+        self.parts, self.pairs, self.size_accept = parts, pairs, accept
+        self._keys_by_len = sorted(parts, key=len, reverse=True)
+        self._mtime, self.error = mtime, ""
+
+    # ---------------- 부품 찾기 ----------------
+    def find(self, spec: str) -> DbPart | None:
+        """
+        Specification 글자에서 DB 품번을 찾는다.
+          1) 글자 전체(공백 제거·대문자)가 품번과 같으면 그 부품
+          2) 아니면 글자 안에 들어 있는 DB 품번 중 가장 긴 것 (예: 'HARTING 09 33 016 2602 Han E 16 M')
+             숫자로 된 품번은 앞뒤가 다른 숫자에 붙어 있으면 인정하지 않음
+        """
+        self.load()
+        key = norm_code(spec)
+        if not key or not self.parts:
+            return None
+        if key in self.parts:
+            return self.parts[key]
+        for k in self._keys_by_len:
+            if len(k) < 6:
+                continue
+            start = key.find(k)
+            while start >= 0:
+                end = start + len(k)
+                before = key[start - 1] if start else ""
+                after = key[end] if end < len(key) else ""
+                if not (k[0].isdigit() and before.isdigit()) and not (k[-1].isdigit() and after.isdigit()) \
+                        and not (k[-1].isalpha() and after.isalpha()):
+                    return self.parts[k]
+                start = key.find(k, start + 1)
+        return None
+
+    # ---------------- 판정 ----------------
+    def accepts(self, hood_size: str, insert_size: str) -> bool:
+        if not hood_size or not insert_size:
+            return False
+        if hood_size == insert_size:
+            return True
+        if hood_size.endswith("HPR"):
+            return insert_size == hood_size.replace("HPR", "B")
+        if hood_size == "3 M":
+            return insert_size == "3 A"
+        return insert_size in self.size_accept.get(hood_size, set())
+
+    def check_pair(self, a: DbPart, b: DbPart) -> tuple[str, list[str]]:
+        """반환: ('ok' | 'ng' | 'unknown', [사유])"""
+        v = self.pairs.get((a.pn, b.pn))
+        if v:
+            verdict, why, rule = v
+            vv = verdict.upper()
+            tag = f" [{rule}]" if rule else ""
+            if vv == "OK":
+                return "ok", [f"내장 DB 조합표: {why}{tag}"]
+            if vv == "NG":
+                return "ng", [f"내장 DB 조합표: {why}{tag}"]
+            return "unknown", [f"내장 DB 조합표 — 확인 필요: {why}{tag}"]
+        return self._rules(a, b)
+
+    def _rules(self, a: DbPart, b: DbPart) -> tuple[str, list[str]]:
+        kinds = {a.kind, b.kind}
+        x = {a.kind: a, b.kind: b}
+        g = lambda p, k: str(p.get(k, "") or "").strip()            # noqa: E731
+
+        if a.kind == b.kind == "인서트":
+            if g(a, "mate_key") != g(b, "mate_key"):
+                return "ng", [f"인서트 극 배열이 다름 ({g(a, 'mate_key')} ↔ {g(b, 'mate_key')}) [R01]"]
+            if g(a, "gender") == g(b, "gender"):
+                return "ng", [f"두 인서트 성별이 같음 ({g(a, 'gender')}) [R01]"]
+            return "unknown", ["같은 극 배열·성별 반대이나 조합표에 없음 (제조사/시리즈 확인 필요) [R01]"]
+
+        if "인서트" in kinds and kinds & {"후드", "하우징"}:
+            i = x["인서트"]; h = a if i is b else b
+            if not g(i, "size") or not g(h, "size"):
+                return "unknown", ["인서트 또는 후드/하우징 크기 정보 없음 [R02]"]
+            if not self.accepts(g(h, "size"), g(i, "size")):
+                return "ng", [f"크기가 맞지 않음 (인서트 {g(i, 'size')} ↔ {h.kind} {g(h, 'size')}) [R02]"]
+            return "unknown", ["크기는 맞으나 조합표에 없음 (제조사 다름 등) [R02]"]
+
+        if kinds == {"인서트", "컨택트"}:
+            i, c = x["인서트"], x["컨택트"]
+            if not g(i, "contact_series"):
+                return "unknown", ["인서트의 사용 컨택트 계열 정보 없음 (크림프가 아니거나 미확인) [R03]"]
+            if g(i, "contact_series") != g(c, "series"):
+                return "ng", [f"컨택트 계열이 다름 (인서트는 {g(i, 'contact_series')} 용, 컨택트는 {g(c, 'series')}) [R03]"]
+            if g(i, "gender") != g(c, "gender"):
+                return "ng", [f"성별이 다름 (인서트 {g(i, 'gender')}, 컨택트 {g(c, 'gender')}) [R03]"]
+            return "ok", [f"컨택트 계열 {g(c, 'series')}, 성별 일치 [R03]"]
+
+        if kinds == {"후드", "하우징"}:
+            h, s = x["후드"], x["하우징"]
+            if g(h, "size") != g(s, "size"):
+                return "ng", [f"후드와 하우징 크기가 다름 ({g(h, 'size')} ↔ {g(s, 'size')}) [R07]"]
+            if B_GROUP.get(g(h, "family")) != B_GROUP.get(g(s, "family")):
+                return "ng", [f"후드와 하우징 계열이 다름 ({g(h, 'family')} ↔ {g(s, 'family')}) [R07]"]
+            lh, ls = g(h, "locking_system"), g(s, "locking_system")
+            if lh and ls and "확인" not in lh + ls and lh != ls:
+                return "ng", [f"잠금 방식이 다름 (후드 {lh} {g(h, 'locking_part')} ↔ 하우징 {ls}) [R07]"]
+            return "unknown", ["크기는 같으나 잠금 방식 확인 필요 [R07]"]
+
+        if "글랜드" in kinds and kinds & {"후드", "하우징"}:
+            gl = x["글랜드"]; h = a if gl is b else b
+            th, tg = norm_code(g(h, "thread")), norm_code(g(gl, "thread"))
+            if not th:
+                return "unknown", [f"{h.kind}의 입구 나사 정보 없음 [R08]"]
+            if th != tg:
+                return "ng", [f"입구 나사가 다름 ({h.kind} {g(h, 'thread')} ↔ 글랜드 {g(gl, 'thread')}) [R08]"]
+            return "ok", [f"입구 나사 {g(h, 'thread')} 일치 [R08]"]
+
+        if a.kind == b.kind == "컨택트":
+            if g(a, "series") != g(b, "series"):
+                return "ng", [f"컨택트 계열이 다름 ({g(a, 'series')} ↔ {g(b, 'series')})"]
+            if g(a, "gender") == g(b, "gender"):
+                return "ng", ["두 컨택트 성별이 같음"]
+            why = [f"같은 계열({g(a, 'series')}) 수/암 컨택트"]
+            if g(a, "plating") and g(b, "plating") and g(a, "plating") != g(b, "plating"):
+                why.append(f"도금이 다름({g(a, 'plating')} ↔ {g(b, 'plating')}) – 권장하지 않음 [R13]")
+            return "ok", why
+
+        return "unknown", [f"내장 DB에 이 종류 조합({a.kind}+{b.kind})의 판정 규칙이 없음"]
+
+    def check_wire(self, part: DbPart, sq: float, src: str) -> tuple[str, list[str]] | None:
+        """컨택트/인서트 적용 전선 범위 ↔ 전선 규격(mm²) [R04/R05]"""
+        if part.kind not in ("컨택트", "인서트"):
+            return None
+        lo, hi = _num(part.get("wire_min_mm2")), _num(part.get("wire_max_mm2"))
+        if lo is None or hi is None:
+            return None
+        txt = f"전선 {sq:.2f} sq ({src}) / {part.part_number} 적용 범위 {lo:g}~{hi:g} sq"
+        if lo * (1 - WIRE_TOL) <= sq <= hi * (1 + WIRE_TOL):
+            return "ok", [txt + " → 범위 안 [R04]"]
+        return "ng", [txt + " → 범위 밖 [R04]"]
+
+    def check_cable_od(self, gland: DbPart, od: float, src: str) -> tuple[str, list[str]] | None:
+        """글랜드 고정 범위 ↔ 케이블 외경(mm) [R09]"""
+        if gland.kind != "글랜드":
+            return None
+        lo, hi = _num(gland.get("clamp_min_mm")), _num(gland.get("clamp_max_mm"))
+        if lo is None or hi is None:
+            return None
+        txt = f"케이블 외경 {od:g} mm ({src}) / {gland.part_number} 고정 범위 {lo:g}~{hi:g} mm"
+        if lo <= od <= hi:
+            return "ok", [txt + " → 범위 안 [R09]"]
+        return "ng", [txt + " → 범위 밖 [R09]"]
+
+
+def _rows(ws):
+    it = ws.iter_rows(values_only=True)
+    try:
+        header = [str(h).strip() if h is not None else "" for h in next(it)]
+    except StopIteration:
+        return
+    for i, r in enumerate(it):
+        if i == 0 and r and r[0] and re.search(r"[가-힣]", str(r[0])):
+            continue                                     # 2행 = 한글 설명
+        if not r or all(v in (None, "") for v in r):
+            continue
+        yield dict(zip(header, r))
+
+
+_OD = re.compile(r"(?:Ø|ø|Φ|φ|OD|O\.D\.|외경)\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(?:mm)?", re.IGNORECASE)
+
+
+def cable_od(spec: str) -> tuple[float, str] | None:
+    """Specification 의 케이블 외경 표기 (예: 'Ø12', 'OD 12.5mm', '외경 10')"""
+    m = _OD.search(spec or "")
+    return (float(m.group(1)), f"Specification '{m.group(0).strip()}'") if m else None
+
+
+# 프로그램 전체에서 하나만 사용
+_db: PartsDb | None = None
+
+
+def db() -> PartsDb:
+    global _db
+    if _db is None:
+        _db = PartsDb()
+    return _db
+
+
+if __name__ == "__main__":
+    import sys
+    d = db()
+    d.load(force=True)
+    if d.error:
+        print(d.error)
+        sys.exit(1)
+    print(f"{d.path}: 부품 {len(d.parts)}개, 조합표 {len(d.pairs) // 2}쌍")
+    args = sys.argv[1:]
+    if len(args) == 2:
+        pa, pb = d.find(args[0]), d.find(args[1])
+        for s, p in zip(args, (pa, pb)):
+            print(f"  {s!r} → {p.label + ' — ' + p.summary if p else '내장 DB에 없음'}")
+        if pa and pb:
+            print(" ", d.check_pair(pa, pb))
+    elif len(args) == 1:
+        p = d.find(args[0])
+        print(f"  {args[0]!r} → {p.label + ' — ' + p.summary if p else '내장 DB에 없음'}")

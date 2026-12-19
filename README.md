@@ -52,6 +52,8 @@ python review.py 도면폴더            # 폴더 안 PDF 전부
 |---|---|
 | `coordinates.py` | 기준 좌표 (pdf_coord_picker.py로 생성) |
 | `assembly.py` | 붙어 있는 네모 묶기, 두 부품 체결 판정 규칙 |
+| `partsdb.py` | 내장 부품 DB(`data/harness_parts_db.xlsx`) 읽기와 오프라인 체결 판정 |
+| `data/harness_parts_db.xlsx` | 내장 부품 DB (커넥터 후드·하우징, 인서트, 컨택트, 글랜드 + 조립 규칙 + 조합표) |
 | `digikey.py` | Digi-Key 부품 검색 (API) |
 | `numberbox.py` | 도면 안의 숫자가 든 네모 칸 찾기 |
 | `partlist.py` | part list 표 찾기: 제목 줄부터 위로 표 테두리가 끝나는 곳까지 스캔, 칸별 텍스트 읽기 |
@@ -65,7 +67,24 @@ python review.py 도면폴더            # 폴더 안 PDF 전부
 |---|---|---|
 | Part list 읽기 | 제목 줄부터 위로 표를 찾아 품목 행을 읽음 | `part list` |
 | Part list 번호 ↔ 도면 번호 네모 | part list 위쪽(도면 영역)에서 숫자가 든 네모 칸을 찾아 part list No.와 양방향 대조 (도면에 없는 번호 / part list에 없는 번호) | `part list` (도면 영역은 자동) |
-| 부품 조립/체결 사양 | 서로 붙어 있는 번호 네모(=조립 부품)마다 Specification으로 Digi-Key에서 부품을 찾아 체결 가능 여부 판정 (체결 부품 목록, 시리즈, 적용 전선 범위, 피치, 핀 수) | 자동 |
+| 부품 조립/체결 사양 | 서로 붙어 있는 번호 네모(=조립 부품)마다 Specification의 품번을 **내장 부품 DB에서 먼저** 찾아 판정하고, DB에 없는 부품만 Digi-Key에서 찾아 판정 (크기, 컨택트 계열, 잠금 방식, 입구 나사, 적용 전선 범위, 케이블 외경 / Digi-Key: 체결 부품 목록, 시리즈, 피치, 핀 수) | 자동 |
+
+### 내장 부품 DB (인터넷 없이 체결 판정)
+
+`data/harness_parts_db.xlsx` 를 프로그램이 직접 읽습니다. 엑셀이 원본이라 부품을 추가·수정하고 저장하면 다음 검토(F5)부터 반영됩니다.
+
+| 시트 | 내용 |
+|---|---|
+| `Inserts` / `Contacts` / `Hoods_Housings` / `Glands` / `Others` | 부품 (1행 열 이름, 2행 한글 설명, 3행부터 데이터). 조회 키는 `pn_norm` (공백 제거·대문자) |
+| `Size_Map` | 후드 크기별로 들어가는 인서트 크기 |
+| `Compat_Pairs` | 조합표: `pn_a`, `pn_b`, `verdict`(OK / NG / 확인 필요), `reason`. 사내에서 확인한 조합을 행으로 추가하면 그대로 판정에 쓰임 |
+| `Rules` | 조합표에 없을 때 쓰는 비교 규칙 R01~R13 설명 |
+
+- 판정 순서: 조합표 → 규칙(인서트 짝, 인서트↔후드 크기, 인서트↔컨택트 계열·성별, 후드↔하우징 크기·잠금 방식, 후드↔글랜드 나사, 컨택트↔전선 굵기, 글랜드↔케이블 외경) → DB에 없으면 Digi-Key
+- 전선은 Specification의 `1.5 SQ` 같은 표기, 케이블 외경은 `Ø12`, `OD 12mm`, `외경 12` 표기를 읽습니다.
+- 품번 하나만 확인: `python partsdb.py "09 33 016 2602" "09 33 000 6104"`
+- 다른 엑셀 파일을 쓰려면 환경 변수 `HARNESS_PARTS_DB` 에 경로를 넣으세요.
+- 현재 내용: HARTING Han 계열 중심 품번 870개, ILME CNE 인서트, LAPP SKINTOP 글랜드. 각 행에 출처와 신뢰도(A 제품 페이지 확인 / B 카탈로그 추출 / C 추론 / D 제3자)가 있습니다.
 
 ### Digi-Key API 키 설정 (부품 조립/체결 사양 검토용)
 

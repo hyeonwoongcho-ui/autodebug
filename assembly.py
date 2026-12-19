@@ -5,7 +5,12 @@
 맞닿은 네모 두 개(부품 A, B)마다 part list Specification 으로 Digi-Key 에서 부품을 찾아
 조립/체결될 수 있는 사양인지 판정한다.
 
-판정 규칙 (근거가 확실한 것만 NG)
+판정 순서
+  0. 내장 부품 DB (data/harness_parts_db.xlsx, partsdb.py) — 인터넷 없이 판정.
+     두 부품이 모두 DB에 있으면 조합표/규칙으로 판정하고, 한쪽이 전선·케이블이면 적용 전선 범위/글랜드 고정 범위로 판정.
+  1. DB에 없으면 아래 Digi-Key 규칙.
+
+Digi-Key 판정 규칙 (근거가 확실한 것만 NG)
   OK  - Digi-Key 의 체결/연관 부품 목록(MatingProducts, AssociatedProducts, ForUseWithProducts)에 상대 품번이 있음
   OK  - 같은 제조사 + 같은 시리즈 (참고 수준 근거)
   OK/NG - 전선 규격: 단자·커넥터의 적용 전선 범위(Wire Gauge, AWG 또는 mm²) 안에 상대 전선 규격이 들어가는지
@@ -23,7 +28,9 @@ from dataclasses import dataclass
 
 import pymupdf
 
+import partsdb
 from digikey import DkPart, norm_code
+from partsdb import DbPart
 
 ADJ_GAP = 2.0          # 이 거리(pt) 이내로 붙어 있는 네모는 맞닿은 것으로 본다
 WIRE_TOL = 0.10        # 전선 규격 비교 여유 (10%) — AWG ↔ sq 환산 오차 흡수
@@ -151,14 +158,41 @@ class PartRef:
     spec: str
     part: DkPart | None
     error: str = ""            # Digi-Key 조회 오류
+    db: DbPart | None = None   # 내장 부품 DB(data/harness_parts_db.xlsx)에서 찾은 부품
 
     @property
     def label(self) -> str:
+        if self.db:
+            return f"No.{self.no} {self.db.part_number}"
         return f"No.{self.no} {self.part.mpn if self.part else self.spec[:30]}"
+
+
+def check_pair_offline(a: PartRef, b: PartRef) -> tuple[str, list[str]] | None:
+    """내장 부품 DB로 판정. 판정 근거가 없으면 None (→ Digi-Key 규칙으로 넘어감)."""
+    d = partsdb.db()
+    if a.db and b.db:
+        return d.check_pair(a.db, b.db)
+    for x, y in ((a, b), (b, a)):
+        if not x.db or y.db:
+            continue
+        size = wire_size(y.part, y.spec)                 # 상대가 전선/케이블 (예: '1.5 SQ')
+        if size:
+            r = d.check_wire(x.db, size[0], size[1])
+            if r:
+                return r
+        od = partsdb.cable_od(y.spec)                    # 상대가 케이블 외경 표기 (예: 'Ø12')
+        if od:
+            r = d.check_cable_od(x.db, od[0], od[1])
+            if r:
+                return r
+    return None
 
 
 def check_pair(a: PartRef, b: PartRef) -> tuple[str, list[str]]:
     """반환: ('ok' | 'ng' | 'unknown', [사유, ...])"""
+    offline = check_pair_offline(a, b)                    # 0. 내장 부품 DB 먼저
+    if offline:
+        return offline
     verdicts, reasons = [], []
     pa, pb = a.part, b.part
 
@@ -204,14 +238,14 @@ def check_pair(a: PartRef, b: PartRef) -> tuple[str, list[str]]:
     if verdicts:
         return "ok", reasons
     errs = [f"{r.label}: {r.error}" for r in (a, b) if r.error]
-    missing = [r.label for r in (a, b) if r.part is None and not r.error]
+    missing = [r.label for r in (a, b) if r.part is None and r.db is None and not r.error]
     if errs:
         reasons.append("조회 오류 — " + " / ".join(errs))
     if missing:
-        reasons.append("Digi-Key에서 찾지 못함 (국내/사내 코드일 수 있음): " + ", ".join(missing))
+        reasons.append("내장 DB·Digi-Key 모두에서 찾지 못함 (국내/사내 코드일 수 있음): " + ", ".join(missing))
     if not errs and not missing:
         reasons.append("판정 근거 없음 (체결 목록·시리즈·전선/피치/핀 수 정보가 없거나 맞지 않음)")
     return "unknown", reasons
 
 
-__all__ = ["PartRef", "adjacent_pairs", "groups_from_pairs", "union_rect", "check_pair", "norm_code"]
+__all__ = ["PartRef", "adjacent_pairs", "groups_from_pairs", "union_rect", "check_pair", "check_pair_offline", "norm_code"]
