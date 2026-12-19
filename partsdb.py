@@ -36,7 +36,9 @@ import os
 import re
 from dataclasses import dataclass, field
 
-DEFAULT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "harness_parts_db.xlsx")
+import apppaths
+
+DEFAULT_PATH = apppaths.find_file(os.path.join("data", "harness_parts_db.xlsx"))   # exe 로 실행하면 exe 옆 data 폴더
 SHEETS = {"Inserts": "인서트", "Connectors": "커넥터", "Contacts": "컨택트", "Hoods_Housings": None, "Glands": "글랜드", "Others": None}
 WIRE_TOL = 0.10            # 전선 규격 비교 여유 (10%)
 

@@ -12,13 +12,17 @@
 """
 
 import os
+import subprocess
 import sys
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 import pymupdf
 
+import apppaths
+import partsdb
 import review
+from assembly import PartRef, check_pair_offline
 from pdf_viewer import PdfViewer
 
 try:                                   # 끌어다 놓기 (설치돼 있을 때만)
@@ -68,6 +72,9 @@ class ReviewApp(_Base):
         self.ref_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(bar, text="기준 영역 표시", variable=self.ref_var,
                         command=self._toggle_refs).pack(side=tk.LEFT, padx=8)
+        ttk.Button(bar, text="DB 엑셀 열기", command=self.open_db_excel).pack(side=tk.RIGHT, padx=2)
+        ttk.Button(bar, text="부품·전선 DB 조회", command=lambda: DbLookup(self)).pack(side=tk.RIGHT, padx=2)
+        ttk.Button(bar, text="좌표 수집기", command=self.launch_picker).pack(side=tk.RIGHT, padx=2)
         self.file_var = tk.StringVar(value="PDF를 열어주세요" + (" (창에 끌어다 놓아도 됩니다)" if DND_FILES else ""))
         ttk.Label(bar, textvariable=self.file_var, foreground="#555").pack(side=tk.LEFT, padx=8)
 
@@ -229,6 +236,40 @@ class ReviewApp(_Base):
         self.viewer.set_highlights(ovs)
 
     # =================================================================
+    # 도구
+    # =================================================================
+    def launch_picker(self):
+        """좌표 수집기를 새 창(별도 프로세스)으로 연다. 저장 후 F5 를 누르면 새 좌표로 다시 검토."""
+        if apppaths.FROZEN:
+            args = [sys.executable]
+        else:
+            args = [sys.executable, os.path.join(apppaths.APP_DIR, "harness_check.py")]
+        args.append("--picker")
+        if self.pdf_path:
+            args.append(self.pdf_path)
+        try:
+            subprocess.Popen(args, cwd=apppaths.APP_DIR)
+        except OSError as e:
+            messagebox.showerror("좌표 수집기", f"좌표 수집기를 열지 못했습니다.\n{e}")
+            return
+        self.status_var.set("좌표 수집기에서 저장한 뒤 F5(다시 검토)를 누르면 새 좌표로 검토합니다.")
+
+    def open_db_excel(self):
+        path = partsdb.db().path
+        if not os.path.exists(path):
+            messagebox.showerror("DB 엑셀", f"부품 DB 파일이 없습니다.\n{path}")
+            return
+        try:
+            if sys.platform.startswith("win"):
+                os.startfile(path)                      # noqa: S606 (윈도우: 엑셀로 열기)
+            else:
+                subprocess.Popen(["xdg-open" if sys.platform.startswith("linux") else "open", path])
+        except OSError as e:
+            messagebox.showerror("DB 엑셀", f"엑셀을 열지 못했습니다.\n{path}\n{e}")
+            return
+        self.status_var.set(f"DB 엑셀: {path}  (고친 뒤 저장하고 F5 를 누르면 반영)")
+
+    # =================================================================
     def _toggle_refs(self):
         self.viewer.show_references = self.ref_var.get()
         self.viewer.draw_overlays()
@@ -239,6 +280,78 @@ class ReviewApp(_Base):
 
     def _on_mouse(self, x, y):
         self.status_var.set(f"x = {x:.1f} pt   y = {y:.1f} pt")
+
+
+class DbLookup(tk.Toplevel):
+    """내장 부품·전선 DB 조회 창: 품번(또는 전선 표기) 하나는 정보, 두 개는 체결 판정."""
+
+    def __init__(self, master):
+        super().__init__(master)
+        self.title("부품·전선 DB 조회")
+        self.geometry("760x420")
+        frm = ttk.Frame(self, padding=8)
+        frm.pack(fill=tk.BOTH, expand=True)
+        ttk.Label(frm, text="부품 A (품번 또는 'ILSAN UL1007 22AWG' 같은 전선 표기)").grid(row=0, column=0, sticky="w")
+        ttk.Label(frm, text="부품 B (비우면 A 정보만)").grid(row=0, column=1, sticky="w")
+        self.a, self.b = tk.StringVar(), tk.StringVar()
+        ea = ttk.Entry(frm, textvariable=self.a, width=44)
+        eb = ttk.Entry(frm, textvariable=self.b, width=44)
+        ea.grid(row=1, column=0, sticky="ew", padx=(0, 6))
+        eb.grid(row=1, column=1, sticky="ew")
+        ttk.Button(frm, text="조회", command=self.lookup).grid(row=1, column=2, padx=6)
+        self.out = tk.Text(frm, wrap="word", font=("Consolas", 10), background="#f8f9fa", relief=tk.FLAT)
+        self.out.grid(row=2, column=0, columnspan=3, sticky="nsew", pady=(8, 0))
+        frm.columnconfigure(0, weight=1)
+        frm.columnconfigure(1, weight=1)
+        frm.rowconfigure(2, weight=1)
+        for e in (ea, eb):
+            e.bind("<Return>", lambda _e: self.lookup())
+        ea.focus_set()
+        d = partsdb.db()
+        d.load()
+        n_w = sum(len(v) for v in d.wires.values())
+        self._write(d.error or f"내장 DB: 부품 {len(d.parts)}개, 전선 {n_w}개\n{d.path}")
+
+    def _write(self, text):
+        self.out.configure(state="normal")
+        self.out.delete("1.0", tk.END)
+        self.out.insert(tk.END, text)
+        self.out.configure(state="disabled")
+
+    @staticmethod
+    def _ref(no, spec):
+        d = partsdb.db()
+        ref = PartRef(no, spec, None)
+        ref.db = d.find(spec)
+        if not ref.db:
+            ref.wire = d.find_wire(spec)
+        return ref
+
+    @staticmethod
+    def _describe(ref):
+        if ref.db:
+            return f"{ref.db.label} — {ref.db.summary}"
+        if ref.wire:
+            return f"[전선] {ref.wire.label} — {ref.wire.summary}"
+        return "내장 DB에 없음"
+
+    def lookup(self):
+        a, b = self.a.get().strip(), self.b.get().strip()
+        if not a:
+            return
+        ra = self._ref("A", a)
+        lines = [f"A: {a}\n   → {self._describe(ra)}"]
+        if b:
+            rb = self._ref("B", b)
+            lines.append(f"B: {b}\n   → {self._describe(rb)}")
+            r = check_pair_offline(ra, rb)
+            if r:
+                label = {"ok": "체결 가능", "ng": "체결 불가", "unknown": "판정 불가"}[r[0]]
+                lines.append(f"\n판정: {label}")
+                lines += [f"  - {w}" for w in r[1]]
+            else:
+                lines.append("\n판정: 내장 DB로 판정할 근거가 없음 (두 부품 중 하나가 DB에 없거나 이 조합 규칙이 없음)")
+        self._write("\n".join(lines))
 
 
 if __name__ == "__main__":

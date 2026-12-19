@@ -1,6 +1,36 @@
 # autodebug
 
-도면 PDF 검토 프로그램.
+하네스 도면 PDF 검토 프로그램.
+
+## HarnessCheck — 하나로 묶은 프로그램 (윈도우 실행 파일)
+
+도면 검토 화면, 좌표 수집기, 내장 부품·전선 DB(커넥터·인서트·후드·컨택트·글랜드 1,756개 + 일산전선 전선 2,848개)를 하나로 묶었습니다.
+
+**받기**: GitHub 저장소의 **Releases → latest → `HarnessCheck-windows.zip`** (main 에 올릴 때마다 자동으로 새로 만들어짐).
+압축을 풀고 `HarnessCheck.exe` 를 실행하면 됩니다. 파이썬을 설치할 필요가 없습니다.
+
+- 처음 실행하면 exe 옆에 `data\harness_parts_db.xlsx`(부품·전선 DB)와 `coordinates.py`(기준 좌표)가 생깁니다.
+  엑셀을 고쳐 저장하거나 좌표를 다시 찍으면 다음 검토(F5)부터 반영됩니다.
+- 화면 위 오른쪽 버튼
+  - **좌표 수집기**: 도면에서 part list 등 기준 영역을 찍는 창을 엽니다.
+  - **부품·전선 DB 조회**: 품번(또는 `ILSAN UL1007 22AWG` 같은 전선 표기)을 넣으면 정보, 두 개를 넣으면 체결 판정.
+  - **DB 엑셀 열기**: 부품·전선 DB 엑셀을 엽니다.
+- `HarnessCheck-console.exe` 는 명령줄용입니다 (같은 기능, 글자 출력):
+  `HarnessCheck-console.exe review 도면.pdf` / `HarnessCheck-console.exe db "품번A" "품번B"`
+- 직접 만들려면 윈도우에서 `build_exe.bat` (→ `dist\HarnessCheck.exe`).
+
+소스로 실행할 때:
+
+```
+pip install -r requirements.txt
+python harness_check.py                      # 도면 검토 화면
+python harness_check.py 도면.pdf              # 바로 열고 검토
+python harness_check.py --picker [도면.pdf]   # 좌표 수집기
+python harness_check.py review 도면.pdf|폴더  # 글자로 검토 결과
+python harness_check.py db "품번A" ["품번B"]   # DB 조회 / 체결 판정
+```
+
+아래는 각 부분 설명입니다 (예전처럼 따로 실행해도 됩니다).
 
 ## pdf_coord_picker.py — 도면 좌표 수집기
 
@@ -50,6 +80,10 @@ python review.py 도면폴더            # 폴더 안 PDF 전부
 
 | 파일 | 역할 |
 |---|---|
+| `harness_check.py` | 하나로 묶은 실행 진입점 (화면 / 좌표 수집기 / review / db) |
+| `apppaths.py` | 파일 위치 (소스 실행·exe 실행 공통, exe 옆 사용자 파일) |
+| `coordio.py` | coordinates.py 읽기/쓰기 |
+| `HarnessCheck.spec`, `build_exe.bat`, `.github/workflows/build-windows.yml` | 윈도우 exe 만들기 (자동 빌드 → Releases latest) |
 | `coordinates.py` | 기준 좌표 (pdf_coord_picker.py로 생성) |
 | `assembly.py` | 붙어 있는 네모 묶기, 두 부품 체결 판정 규칙 |
 | `partsdb.py` | 내장 부품 DB(`data/harness_parts_db.xlsx`) 읽기와 오프라인 체결 판정 |

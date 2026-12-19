@@ -37,12 +37,34 @@ from typing import Any, Callable
 
 import pymupdf
 
-from coordinates import COORDINATES
+import apppaths
 import digikey
 import partsdb
+from coordio import load_coordinates
 from assembly import PartRef, adjacent_pairs, check_pair, groups_from_pairs, union_rect
 from numberbox import find_number_boxes, norm_no
 from partlist import PartListNotFound, find_part_list, save_debug_image
+
+# 기준 좌표 (coordinates.py — 좌표 수집기로 다시 찍으면 다음 검토부터 반영)
+COORDINATES: dict = {}
+_coord_mtime = None
+
+
+def reload_coordinates() -> dict:
+    global _coord_mtime
+    path = apppaths.find_file("coordinates.py")
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        mtime = None
+    if mtime != _coord_mtime:
+        COORDINATES.clear()
+        COORDINATES.update(load_coordinates(path))
+        _coord_mtime = mtime
+    return COORDINATES
+
+
+reload_coordinates()
 
 
 # =====================================================================
@@ -380,7 +402,7 @@ def check_assembly(ctx: ReviewContext) -> CheckResult:
     if pdb.error:
         details.append(pdb.error)
     else:
-        details.append(f"내장 부품 DB({os.path.basename(pdb.path)}, 부품 {len(pdb.parts)}개·전선 {len(pdb.wires)}개)에서 "
+        details.append(f"내장 부품 DB({os.path.basename(pdb.path)}, 부품 {len(pdb.parts)}개·전선 {sum(len(v) for v in pdb.wires.values())}개)에서 "
                        f"찾은 부품 {len(in_db)}개, 전선 {len(in_wire)}개, 없어서 Digi-Key 로 넘긴 부품 {len(need_dk)}개")
     if need_dk and not dk.configured and counts["unknown"]:
         details.append("내장 DB에 없는 부품은 Digi-Key API 키가 없어 조회하지 않았습니다. "
@@ -427,6 +449,7 @@ def check_assembly(ctx: ReviewContext) -> CheckResult:
 # 실행
 # =====================================================================
 def run_review(doc: pymupdf.Document, pdf_path: str = "") -> list[CheckResult]:
+    reload_coordinates()
     ctx = ReviewContext(doc, pdf_path)
     out = []
     for name, fn in CHECKS:
@@ -442,6 +465,7 @@ def run_review(doc: pymupdf.Document, pdf_path: str = "") -> list[CheckResult]:
 
 def reference_overlays(doc: pymupdf.Document) -> list[Overlay]:
     """coordinates.py 에 저장된 기준 영역 전부 (화면에서 회색 점선으로 표시)."""
+    reload_coordinates()
     ctx = ReviewContext(doc, "")
     out = []
     for key in COORDINATES:
