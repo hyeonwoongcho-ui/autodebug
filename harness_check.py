@@ -48,8 +48,18 @@ def db_cli(specs):
             print("  판정: 내장 DB로 판정할 근거 없음")
 
 
+def _utf8_console():
+    """윈도우 콘솔에서도 한글이 깨지거나 오류가 나지 않게 (창 프로그램이면 stdout 이 없음)."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:                              # noqa: BLE001
+            pass
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    _utf8_console()
     apppaths.ensure_user_files()
 
     if argv and argv[0] == "--picker":
