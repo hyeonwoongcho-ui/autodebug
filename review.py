@@ -330,7 +330,9 @@ def check_assembly(ctx: ReviewContext) -> CheckResult:
         ref = PartRef(b.number, spec, None)
         if i in group_of and spec:
             ref.db = pdb.find(spec)
-        if ref.db or i not in group_of or not spec:
+            if not ref.db:
+                ref.wire = pdb.find_wire(spec)          # 'UL1007 AWG22' 같은 전선 표기
+        if ref.db or ref.wire or i not in group_of or not spec:
             pass
         elif dk.configured and not dk_error:
             try:
@@ -366,10 +368,11 @@ def check_assembly(ctx: ReviewContext) -> CheckResult:
         r = union_rect([boxes[i].rect for i in members]) + (-4, -4, 4, 4)
         overlays.append(Overlay(pn, r, color[group_status.get(g, "ok")], 2, f"묶음 {g}"))
 
-    not_found = sorted({r.no for i, r in enumerate(refs) if i in group_of and r.part is None and r.db is None and not r.error},
+    not_found = sorted({r.no for i, r in enumerate(refs) if i in group_of and r.part is None and r.db is None and r.wire is None and not r.error},
                        key=lambda s: (len(s), s))
     in_db = [r for i, r in enumerate(refs) if i in group_of and r.db]
-    need_dk = [r for i, r in enumerate(refs) if i in group_of and not r.db and r.spec]
+    in_wire = [r for i, r in enumerate(refs) if i in group_of and r.wire]
+    need_dk = [r for i, r in enumerate(refs) if i in group_of and not r.db and not r.wire and r.spec]
     details = [
         f"붙어 있는 네모 묶음 {len(groups)}개, 맞닿은 부품 쌍 {len(pairs)}개",
         f"체결 가능 {counts['ok']} / 체결 불가 {counts['ng']} / 판정 불가 {counts['unknown']}",
@@ -377,8 +380,8 @@ def check_assembly(ctx: ReviewContext) -> CheckResult:
     if pdb.error:
         details.append(pdb.error)
     else:
-        details.append(f"내장 부품 DB({os.path.basename(pdb.path)}, 부품 {len(pdb.parts)}개)에서 찾은 부품 {len(in_db)}개, "
-                       f"없어서 Digi-Key 로 넘긴 부품 {len(need_dk)}개")
+        details.append(f"내장 부품 DB({os.path.basename(pdb.path)}, 부품 {len(pdb.parts)}개·전선 {len(pdb.wires)}개)에서 "
+                       f"찾은 부품 {len(in_db)}개, 전선 {len(in_wire)}개, 없어서 Digi-Key 로 넘긴 부품 {len(need_dk)}개")
     if need_dk and not dk.configured and counts["unknown"]:
         details.append("내장 DB에 없는 부품은 Digi-Key API 키가 없어 조회하지 않았습니다. "
                        "DIGIKEY_CLIENT_ID / DIGIKEY_CLIENT_SECRET 환경 변수를 설정하세요 (digikey.py 설명 참고).")
@@ -393,6 +396,8 @@ def check_assembly(ctx: ReviewContext) -> CheckResult:
     for i, r in enumerate(refs):
         if i in group_of and r.db:
             details.append(f"  No.{r.no}: [내장 DB] {r.db.label} — {r.db.summary}")
+        elif i in group_of and r.wire:
+            details.append(f"  No.{r.no}: [내장 전선 DB] {r.wire.label} — {r.wire.summary}")
         elif i in group_of and r.part:
             p = r.part
             details.append(f"  No.{r.no}: {p.manufacturer} {p.mpn} — {p.category} — {p.description}  {p.url}")

@@ -78,13 +78,18 @@ python review.py 도면폴더            # 폴더 안 PDF 전부
 | `Inserts` / `Connectors` / `Contacts` / `Hoods_Housings` / `Glands` / `Others` | 부품 (1행 열 이름, 2행 한글 설명, 3행부터 데이터). 조회 키는 `pn_norm` (공백 제거·대문자) |
 | `Size_Map` | 후드 크기별로 들어가는 인서트 크기 |
 | `Compat_Pairs` | 조합표: `pn_a`, `pn_b`, `verdict`(OK / NG / 확인 필요), `reason`. 사내에서 확인한 조합을 행으로 추가하면 그대로 판정에 쓰임 |
-| `Rules` | 조합표에 없을 때 쓰는 비교 규칙 R01~R13 설명 |
+| `Rules` | 조합표에 없을 때 쓰는 비교 규칙 R01~R16 설명 |
+| `Wire_Styles` / `Wires` | 전선 형식(UL Style)별 정격, 형식+AWG별 도체 단면적(mm²)·완성 외경(mm). ILSAN UL1283/1284는 공식 카탈로그 값, 나머지는 UL 규격 공통값 |
 
 - 판정 순서: 조합표 → 규칙(인서트·커넥터 짝, 커넥터↔쐐기, 인서트↔후드 크기, 인서트↔컨택트 계열·성별, 후드↔하우징 크기·잠금 방식, 후드↔글랜드 나사, 컨택트↔전선 굵기, 글랜드↔케이블 외경) → DB에 없으면 Digi-Key
 - 전선은 Specification의 `1.5 SQ` 같은 표기, 케이블 외경은 `Ø12`, `OD 12mm`, `외경 12` 표기를 읽습니다.
+- 전선을 `UL1007 AWG22`, `ILSAN UL1283 8AWG`, `KDC UL1015 18AWG` 처럼 형식으로 적으면 `Wires` 시트에서 도체 단면적과 완성 외경을 찾아
+  컨택트 적용 범위(R04)와 글랜드 고정 범위(R09)에 씁니다. 제조사(ILSAN/일산, KDC/케이디씨) 행이 없으면 같은 형식의 UL 규격 공통값을 씁니다.
+  다심 케이블(UL2464 등)은 심수·차폐마다 외경이 달라 DB에 외경이 없으니, 글랜드 판정을 받으려면 `Ø7.5` 처럼 외경을 함께 적으세요.
+- 전선 하나만 확인: `python partsdb.py "ILSAN UL1283 8AWG"`
 - 품번 하나만 확인: `python partsdb.py "09 33 016 2602" "09 33 000 6104"`
 - 다른 엑셀 파일을 쓰려면 환경 변수 `HARNESS_PARTS_DB` 에 경로를 넣으세요.
-- 현재 내용(품번 약 1,760개): HARTING Han(인서트·후드·하우징·컨택트), ILME CNE, Amphenol C146 인서트, LAPP SKINTOP·HARTING 글랜드,
+- 현재 내용(품번 약 1,760개 + 전선 79줄): HARTING Han(인서트·후드·하우징·컨택트), ILME CNE, Amphenol C146 인서트, LAPP SKINTOP·HARTING 글랜드,
   전선 대 전선 커넥터(`Connectors` 시트) Molex Mini-Fit Jr.·Micro-Fit 3.0·KK 254, TE DEUTSCH DT·DTM·DTP·MATE-N-LOK, Amphenol AT, JST XH·PH·EH·VH·ZH·SH·GH·PA(하우징·헤더)와 각 컨택트·쐐기(웨지록).
   각 행에 출처와 신뢰도(A 제품 페이지 확인 / B 카탈로그 추출 / C 추론 / D 제3자)가 있습니다.
 - 품번 찾기는 공백·`-`·`.` 차이와 Molex 10자리 표기 앞의 0을 무시합니다 (`39-01-2040` = `0039012040`).

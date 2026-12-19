@@ -8,6 +8,7 @@
 판정 순서
   0. 내장 부품 DB (data/harness_parts_db.xlsx, partsdb.py) — 인터넷 없이 판정.
      두 부품이 모두 DB에 있으면 조합표/규칙으로 판정하고, 한쪽이 전선·케이블이면 적용 전선 범위/글랜드 고정 범위로 판정.
+     전선이 'UL1007 AWG22', 'ILSAN UL1283 8AWG' 처럼 형식으로 적혀 있으면 Wires 시트에서 도체 단면적·완성 외경을 찾아 쓴다 (R16).
   1. DB에 없으면 아래 Digi-Key 규칙.
 
 Digi-Key 판정 규칙 (근거가 확실한 것만 NG)
@@ -125,6 +126,15 @@ def wire_size(part: DkPart | None, spec: str) -> tuple[float, str] | None:
     m = _SQ.search(spec or "")
     if m:
         return float(m.group(1)), f"Specification '{m.group(0)}'"
+    w = partsdb.db().find_wire(spec)                       # 'UL1007 AWG22' → 내장 전선 DB
+    if w:
+        conf = str(w.row.get("confidence") or "")[:1]
+        return w.mm2, f"내장 전선 DB {w.label}" + (f", 신뢰도 {conf}" if conf else "") + (f", {w.note}" if w.note else "")
+    pw = partsdb.parse_wire(spec)                          # 형식 없이 'AWG22' 만 적힌 경우
+    if pw and (part is None or is_cable(part, spec)) and re.search(r"AWG|전선|케이블|WIRE|CABLE", spec or "", re.IGNORECASE):
+        mm2 = partsdb.awg_to_mm2(pw["awg"])
+        if mm2:
+            return mm2, f"Specification '{pw['awg']} AWG' 환산"
     if part and is_cable(part, spec):
         v = _find_param(part, "Wire Gauge", "Conductor Size")
         n = re.search(_NUM + r"\s*AWG", v, re.IGNORECASE)
@@ -159,11 +169,14 @@ class PartRef:
     part: DkPart | None
     error: str = ""            # Digi-Key 조회 오류
     db: DbPart | None = None   # 내장 부품 DB(data/harness_parts_db.xlsx)에서 찾은 부품
+    wire: partsdb.Wire | None = None   # 내장 전선 DB(Wires 시트)에서 찾은 전선
 
     @property
     def label(self) -> str:
         if self.db:
             return f"No.{self.no} {self.db.part_number}"
+        if self.wire:
+            return f"No.{self.no} {self.wire.label}"
         return f"No.{self.no} {self.part.mpn if self.part else self.spec[:30]}"
 
 
@@ -181,6 +194,8 @@ def check_pair_offline(a: PartRef, b: PartRef) -> tuple[str, list[str]] | None:
             if r:
                 return r
         od = partsdb.cable_od(y.spec)                    # 상대가 케이블 외경 표기 (예: 'Ø12')
+        if not od and y.wire and y.wire.od:              # 없으면 내장 전선 DB의 완성 외경
+            od = (y.wire.od, f"내장 전선 DB {y.wire.label} 완성 외경")
         if od:
             r = d.check_cable_od(x.db, od[0], od[1])
             if r:
@@ -238,12 +253,17 @@ def check_pair(a: PartRef, b: PartRef) -> tuple[str, list[str]]:
     if verdicts:
         return "ok", reasons
     errs = [f"{r.label}: {r.error}" for r in (a, b) if r.error]
-    missing = [r.label for r in (a, b) if r.part is None and r.db is None and not r.error]
+    missing = [r.label for r in (a, b) if r.part is None and r.db is None and r.wire is None and not r.error]
+    for x, y in ((a, b), (b, a)):
+        if y.wire and x.db and x.db.kind == "글랜드" and not y.wire.od:
+            reasons.append(f"{y.label}: 다심 케이블이라 내장 전선 DB에 외경이 없음 → 도면 Specification에 'Ø7.5' 처럼 외경을 적으면 판정됨 [R09]")
+        elif y.wire and x.db:
+            reasons.append(f"{x.label}: 전선 적용 범위 또는 케이블 고정 범위 값이 DB에 없음")
     if errs:
         reasons.append("조회 오류 — " + " / ".join(errs))
     if missing:
         reasons.append("내장 DB·Digi-Key 모두에서 찾지 못함 (국내/사내 코드일 수 있음): " + ", ".join(missing))
-    if not errs and not missing:
+    if not errs and not missing and not reasons:
         reasons.append("판정 근거 없음 (체결 목록·시리즈·전선/피치/핀 수 정보가 없거나 맞지 않음)")
     return "unknown", reasons
 
