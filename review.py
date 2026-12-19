@@ -4,18 +4,21 @@
     python review.py 도면.pdf            # 검토 결과를 글자로 출력
     python review.py 도면.pdf --debug    # + part list 확인용 PNG 저장
     python review.py 도면폴더            # 폴더 안 PDF 전부
+    python review.py 도면.pdf --type 특주  # 도면 종류: 하네스(기본) / 특주 / 공수
 
 화면 프로그램(review_app.py)도 이 파일의 검토 항목을 그대로 불러다 씁니다.
 
 ────────────────────────────────────────────────────────────────
 새 검토 항목 추가하는 법
 ────────────────────────────────────────────────────────────────
-    @check("항목 이름")
+    @check("항목 이름")                       # 하네스 도면에만 적용 (기본)
+    @check("항목 이름", types=("special",))   # 특주 도면용 / ("manhour",) 공수 도면용 / 여러 종류도 가능
     def check_xxx(ctx: ReviewContext) -> CheckResult:
         page, rect = ctx.region("coordinates.py 에 저장한 이름")
         ...
         return CheckResult("ok", "한 줄 요약", details=[...], overlays=[...], table=...)
 
+  - 도면 종류(DRAWING_TYPES: 하네스 / 특주 / 공수)마다 그 종류로 등록된 항목만 실행됩니다.
   - 위에서부터 등록된 순서대로 실행됩니다.
   - 앞 항목의 결과는 ctx.results["항목 이름"] 으로 꺼내 쓸 수 있습니다.
     (예: part list 품목 목록 → ctx.results[PART_LIST].data)
@@ -136,14 +139,32 @@ class ReviewContext:
 # =====================================================================
 # 검토 항목 등록
 # =====================================================================
-CHECKS: list[tuple[str, Callable[[ReviewContext], CheckResult]]] = []
+# 도면 종류. 지금까지 만든 검토 항목(part list, 번호 네모, 조립/체결·부품/전선 DB)은 하네스 도면 전용.
+DRAWING_TYPES = {"harness": "하네스", "special": "특주", "manhour": "공수"}
+DEFAULT_TYPE = "harness"
+
+CHECKS: list[tuple[str, Callable[[ReviewContext], CheckResult], tuple[str, ...]]] = []
 
 
-def check(name: str):
+def drawing_type_key(value: str | None) -> str:
+    """'하네스' / 'harness' / '특주' / 'special' … → 'harness' / 'special' / 'manhour'."""
+    v = (value or DEFAULT_TYPE).strip()
+    for key, label in DRAWING_TYPES.items():
+        if v.lower() == key or v == label:
+            return key
+    raise ValueError(f"도면 종류는 {', '.join(DRAWING_TYPES.values())} 중 하나입니다: {value!r}")
+
+
+def check(name: str, types: tuple[str, ...] = ("harness",)):
     def deco(fn):
-        CHECKS.append((name, fn))
+        CHECKS.append((name, fn, tuple(types)))
         return fn
     return deco
+
+
+def checks_for(drawing_type: str = DEFAULT_TYPE) -> list[str]:
+    key = drawing_type_key(drawing_type)
+    return [name for name, _fn, types in CHECKS if key in types]
 
 
 # ---------------------------------------------------------------------
@@ -448,11 +469,14 @@ def check_assembly(ctx: ReviewContext) -> CheckResult:
 # =====================================================================
 # 실행
 # =====================================================================
-def run_review(doc: pymupdf.Document, pdf_path: str = "") -> list[CheckResult]:
+def run_review(doc: pymupdf.Document, pdf_path: str = "", drawing_type: str = DEFAULT_TYPE) -> list[CheckResult]:
+    key = drawing_type_key(drawing_type)
     reload_coordinates()
     ctx = ReviewContext(doc, pdf_path)
     out = []
-    for name, fn in CHECKS:
+    for name, fn, types in CHECKS:
+        if key not in types:
+            continue
         try:
             res = fn(ctx)
         except Exception as e:   # 한 항목이 실패해도 나머지는 계속
@@ -460,11 +484,19 @@ def run_review(doc: pymupdf.Document, pdf_path: str = "") -> list[CheckResult]:
         res.name = name
         ctx.results[name] = res
         out.append(res)
+    if not out:
+        res = CheckResult("warn", f"{DRAWING_TYPES[key]} 도면에는 아직 등록된 검토 항목이 없습니다.",
+                          details=["지금까지 만든 검토 항목(part list 읽기, 번호 네모 대조, 조립/체결·부품/전선 DB)은 하네스 도면 전용입니다.",
+                                   f"{DRAWING_TYPES[key]} 도면 검토 항목은 review.py 에 @check(..., types=(\"{key}\",)) 로 추가하면 여기에 나타납니다."])
+        res.name = "검토 항목 없음"
+        out.append(res)
     return out
 
 
-def reference_overlays(doc: pymupdf.Document) -> list[Overlay]:
-    """coordinates.py 에 저장된 기준 영역 전부 (화면에서 회색 점선으로 표시)."""
+def reference_overlays(doc: pymupdf.Document, drawing_type: str = DEFAULT_TYPE) -> list[Overlay]:
+    """coordinates.py 에 저장된 기준 영역 전부 (화면에서 회색 점선으로 표시). 기준 좌표는 하네스 도면용."""
+    if drawing_type_key(drawing_type) != "harness":
+        return []
     reload_coordinates()
     ctx = ReviewContext(doc, "")
     out = []
@@ -477,8 +509,8 @@ def reference_overlays(doc: pymupdf.Document) -> list[Overlay]:
     return out
 
 
-def _print(results, pdf_path, debug):
-    print(f"\n=== {os.path.basename(pdf_path)} ===")
+def _print(results, pdf_path, debug, dtype=DEFAULT_TYPE):
+    print(f"\n=== {os.path.basename(pdf_path)} ({DRAWING_TYPES[dtype]} 도면) ===")
     for r in results:
         print(f"\n[{STATUS_TEXT[r.status]}] {r.name}: {r.summary}")
         for d in r.details:
@@ -499,15 +531,21 @@ def main():
     ap = argparse.ArgumentParser(description="도면 PDF 검토 (글자 출력)")
     ap.add_argument("path", help="PDF 파일 또는 PDF가 들어 있는 폴더")
     ap.add_argument("--debug", action="store_true", help="part list 확인용 PNG 저장")
+    ap.add_argument("--type", default=DRAWING_TYPES[DEFAULT_TYPE],
+                    help="도면 종류: " + " / ".join(DRAWING_TYPES.values()) + f" (기본 {DRAWING_TYPES[DEFAULT_TYPE]})")
     args = ap.parse_args()
+    try:
+        dtype = drawing_type_key(args.type)
+    except ValueError as e:
+        sys.exit(str(e))
 
     files = sorted(glob.glob(os.path.join(args.path, "*.pdf"))) if os.path.isdir(args.path) else [args.path]
     if not files:
         sys.exit("PDF 파일이 없습니다.")
     for f in files:
         with pymupdf.open(f) as doc:
-            results = run_review(doc, f)
-        _print(results, f, args.debug)
+            results = run_review(doc, f, dtype)
+        _print(results, f, args.debug, dtype)
 
 
 if __name__ == "__main__":

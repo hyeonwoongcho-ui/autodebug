@@ -11,7 +11,10 @@
 
 - 처음 실행하면 exe 옆에 `data\harness_parts_db.xlsx`(부품·전선 DB)와 `coordinates.py`(기준 좌표)가 생깁니다.
   엑셀을 고쳐 저장하거나 좌표를 다시 찍으면 다음 검토(F5)부터 반영됩니다.
-- 화면 위 오른쪽 버튼
+- 화면 왼쪽 위 **도면 종류**에서 하네스 / 특주 / 공수 중 하나를 고릅니다 (마지막으로 고른 종류를 기억).
+  지금까지 만든 검토(part list 읽기, 번호 네모 대조, 조립/체결·부품/전선 DB)와 아래 세 도구는 **하네스 도면에만** 적용됩니다.
+  특주·공수 도면은 아직 검토 항목이 없어서 '검토 항목 없음'으로 표시됩니다.
+- 화면 위 오른쪽 버튼 (하네스 도면일 때만)
   - **좌표 수집기**: 도면에서 part list 등 기준 영역을 찍는 창을 엽니다.
   - **부품·전선 DB 조회**: 품번(또는 `ILSAN UL1007 22AWG` 같은 전선 표기)을 넣으면 정보, 두 개를 넣으면 체결 판정.
   - **DB 엑셀 열기**: 부품·전선 DB 엑셀을 엽니다.
@@ -25,8 +28,9 @@
 pip install -r requirements.txt
 python harness_check.py                      # 도면 검토 화면
 python harness_check.py 도면.pdf              # 바로 열고 검토
+python harness_check.py --type 특주 도면.pdf   # 도면 종류를 골라서 시작 (하네스 / 특주 / 공수)
 python harness_check.py --picker [도면.pdf]   # 좌표 수집기
-python harness_check.py review 도면.pdf|폴더  # 글자로 검토 결과
+python harness_check.py review 도면.pdf|폴더 [--type 특주]  # 글자로 검토 결과
 python harness_check.py db "품번A" ["품번B"]   # DB 조회 / 체결 판정
 ```
 

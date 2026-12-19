@@ -44,3 +44,27 @@ def ensure_user_files() -> list[str]:
         except OSError:
             pass                      # 쓰기 금지 폴더면 묶인 기본 파일을 그대로 사용
     return copied
+
+
+# ---------------------------------------------------------------------
+# 간단한 설정 저장 (마지막으로 고른 도면 종류 등) — exe 옆 / 소스 폴더의 settings.json
+# ---------------------------------------------------------------------
+def load_settings() -> dict:
+    import json
+    try:
+        with open(user_file("settings.json"), encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_settings(**values) -> None:
+    import json
+    data = load_settings()
+    data.update(values)
+    try:
+        with open(user_file("settings.json"), "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+    except OSError:
+        pass

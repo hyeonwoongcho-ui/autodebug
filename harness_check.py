@@ -4,8 +4,9 @@
 
     python harness_check.py                      # 도면 검토 화면
     python harness_check.py 도면.pdf              # 도면 검토 화면 + 바로 검토
+    python harness_check.py --type 특주 [도면.pdf] # 도면 종류를 골라서 시작 (하네스 / 특주 / 공수)
     python harness_check.py --picker [도면.pdf]   # 좌표 수집기
-    python harness_check.py review 도면.pdf|폴더  # 글자로 검토 결과 출력 (--debug 가능)
+    python harness_check.py review 도면.pdf|폴더  # 글자로 검토 결과 출력 (--type 특주, --debug 가능)
     python harness_check.py db "품번A" ["품번B"]   # 내장 부품·전선 DB 조회 / 두 부품 체결 판정
 
 윈도우용 HarnessCheck.exe 는 이 파일을 PyInstaller 로 묶은 것입니다 (build_exe.bat, .github/workflows/build-windows.yml).
@@ -78,8 +79,13 @@ def main(argv=None):
         print(__doc__)
         return
 
+    dtype = None
+    if "--type" in argv:                               # --type 하네스|특주|공수
+        i = argv.index("--type")
+        dtype = argv[i + 1] if i + 1 < len(argv) else None
+        del argv[i:i + 2]
     from review_app import ReviewApp
-    ReviewApp(argv[0] if argv else None).mainloop()
+    ReviewApp(argv[0] if argv else None, dtype).mainloop()
 
 
 if __name__ == "__main__":

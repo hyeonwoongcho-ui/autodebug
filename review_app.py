@@ -35,13 +35,17 @@ STATUS_STYLE = {"ok": ("✔ 통과", "#2b8a3e"), "warn": ("⚠ 확인 필요", "
 
 
 class ReviewApp(_Base):
-    def __init__(self, pdf_path=None):
+    def __init__(self, pdf_path=None, drawing_type=None):
         super().__init__()
         self.title("도면 검토")
         self.geometry("1500x920")
         self.doc = None
         self.pdf_path = None
         self.results = []
+        try:                                   # 도면 종류: 인자 > 마지막으로 고른 것 > 하네스
+            self.drawing_type = review.drawing_type_key(drawing_type or apppaths.load_settings().get("drawing_type"))
+        except ValueError:
+            self.drawing_type = review.DEFAULT_TYPE
 
         self._build_ui()
         if DND_FILES:
@@ -56,6 +60,13 @@ class ReviewApp(_Base):
     def _build_ui(self):
         bar = ttk.Frame(self, padding=4)
         bar.pack(side=tk.TOP, fill=tk.X)
+        ttk.Label(bar, text="도면 종류").pack(side=tk.LEFT, padx=(0, 4))
+        self.type_var = tk.StringVar(value=review.DRAWING_TYPES[self.drawing_type])
+        type_box = ttk.Combobox(bar, textvariable=self.type_var, values=list(review.DRAWING_TYPES.values()),
+                                state="readonly", width=7)
+        type_box.pack(side=tk.LEFT)
+        type_box.bind("<<ComboboxSelected>>", self._on_type_change)
+        ttk.Separator(bar, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=6)
         ttk.Button(bar, text="PDF 열기", command=self.ask_open).pack(side=tk.LEFT)
         ttk.Button(bar, text="다시 검토", command=self.run_review).pack(side=tk.LEFT, padx=4)
         ttk.Separator(bar, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=6)
@@ -72,9 +83,14 @@ class ReviewApp(_Base):
         self.ref_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(bar, text="기준 영역 표시", variable=self.ref_var,
                         command=self._toggle_refs).pack(side=tk.LEFT, padx=8)
-        ttk.Button(bar, text="DB 엑셀 열기", command=self.open_db_excel).pack(side=tk.RIGHT, padx=2)
-        ttk.Button(bar, text="부품·전선 DB 조회", command=lambda: DbLookup(self)).pack(side=tk.RIGHT, padx=2)
-        ttk.Button(bar, text="좌표 수집기", command=self.launch_picker).pack(side=tk.RIGHT, padx=2)
+        # 하네스 도면 전용 도구 (다른 도면 종류에서는 꺼 둠)
+        self.harness_tools = [
+            ttk.Button(bar, text="DB 엑셀 열기", command=self.open_db_excel),
+            ttk.Button(bar, text="부품·전선 DB 조회", command=lambda: DbLookup(self)),
+            ttk.Button(bar, text="좌표 수집기", command=self.launch_picker),
+        ]
+        for b in self.harness_tools:
+            b.pack(side=tk.RIGHT, padx=2)
         self.file_var = tk.StringVar(value="PDF를 열어주세요" + (" (창에 끌어다 놓아도 됩니다)" if DND_FILES else ""))
         ttk.Label(bar, textvariable=self.file_var, foreground="#555").pack(side=tk.LEFT, padx=8)
 
@@ -130,6 +146,7 @@ class ReviewApp(_Base):
         self.details.configure(state="disabled")
         right.add(bottom, weight=2)
 
+        self._apply_type_ui()
         self.bind("<Control-o>", lambda e: self.ask_open())
         self.bind("<F5>", lambda e: self.run_review())
         self.bind("<Prior>", lambda e: self.viewer.goto_page(self.viewer.page_index - 1))
@@ -162,7 +179,7 @@ class ReviewApp(_Base):
             self.doc.close()
         self.doc, self.pdf_path = doc, path
         self.file_var.set(os.path.basename(path))
-        self.title(f"도면 검토 - {os.path.basename(path)}")
+        self._set_title()
         self.viewer.set_document(doc)
         self.after(80, self.run_review)
 
@@ -173,7 +190,7 @@ class ReviewApp(_Base):
         self.config(cursor="watch")
         self.update_idletasks()
         try:
-            self.results = review.run_review(self.doc, self.pdf_path)
+            self.results = review.run_review(self.doc, self.pdf_path, self.drawing_type)
         finally:
             self.config(cursor="")
 
@@ -183,9 +200,9 @@ class ReviewApp(_Base):
             self.check_tree.insert("", tk.END, iid=str(i), text=r.name, values=(text, r.summary), tags=(r.status,))
 
         all_overlays = [o for r in self.results for o in r.overlays]
-        self.viewer.set_overlays(all_overlays, review.reference_overlays(self.doc))
+        self.viewer.set_overlays(all_overlays, review.reference_overlays(self.doc, self.drawing_type))
         counts = {k: sum(r.status == k for r in self.results) for k in STATUS_STYLE}
-        self.status_var.set(f"검토 완료: 통과 {counts['ok']} / 확인 필요 {counts['warn']} / 실패 {counts['fail']}")
+        self.status_var.set(f"[{review.DRAWING_TYPES[self.drawing_type]} 도면] 검토 완료: 통과 {counts['ok']} / 확인 필요 {counts['warn']} / 실패 {counts['fail']}")
         if self.results:
             self.check_tree.selection_set("0")
 
@@ -234,6 +251,38 @@ class ReviewApp(_Base):
         idx = [int(s) for s in sel]
         ovs = [r.table.row_overlays[i] for i in idx if i < len(r.table.row_overlays)]
         self.viewer.set_highlights(ovs)
+
+    # =================================================================
+    # 도면 종류 (하네스 / 특주 / 공수)
+    # =================================================================
+    def _on_type_change(self, _e=None):
+        key = review.drawing_type_key(self.type_var.get())
+        if key == self.drawing_type:
+            return
+        self.drawing_type = key
+        apppaths.save_settings(drawing_type=key)
+        self._apply_type_ui()
+        if self.doc:
+            self.run_review()
+        else:
+            self.status_var.set(self._type_note())
+
+    def _type_note(self):
+        label = review.DRAWING_TYPES[self.drawing_type]
+        if self.drawing_type == "harness":
+            return f"{label} 도면: part list·번호 네모·조립/체결(부품·전선 DB) 검토"
+        return f"{label} 도면: 아직 검토 항목이 없습니다 (하네스 전용 검토·도구는 꺼 둠)"
+
+    def _apply_type_ui(self):
+        state = "normal" if self.drawing_type == "harness" else "disabled"
+        for b in self.harness_tools:
+            b.configure(state=state)
+        self._set_title()
+
+    def _set_title(self):
+        label = review.DRAWING_TYPES[self.drawing_type]
+        name = f" - {os.path.basename(self.pdf_path)}" if self.pdf_path else ""
+        self.title(f"도면 검토 [{label}]{name}")
 
     # =================================================================
     # 도구
