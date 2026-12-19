@@ -23,8 +23,8 @@ data/harness_parts_db.xlsx 를 읽어서, 인터넷 없이 부품 조립/체결 
        글랜드+케이블 : 케이블 외경 고정 범위(mm)
 
 전선 (Wires 시트, 규칙 R16)
-  Specification 의 'UL1007 AWG22', 'ILSAN UL1283 8AWG', 'KDC UL1015 18AWG' 같은 표기에서
-  제조사·형식(UL Style)·굵기(AWG)를 읽어 Wires 행을 찾는다 (find_wire).
+  Specification 의 일산 카탈로그 품번('A2404C-026044'), 또는 'UL1007 AWG22', 'ILSAN UL2464 24AWG 4C',
+  'KDC UL1015 18AWG' 같은 표기에서 제조사·형식(UL Style)·굵기(AWG)·심수를 읽어 Wires 행을 찾는다 (find_wire).
   찾은 전선의 도체 단면적(mm²)은 컨택트 적용 범위(R04)에, 완성 외경(mm)은 글랜드 고정 범위(R09)에 쓴다.
   제조사 행이 없으면 같은 형식·굵기의 'UL 규격 공통' 행을 쓴다.
 """
@@ -59,6 +59,8 @@ class Wire:
     od: float | None           # 완성 외경 (mm, 다심 케이블은 대개 비어 있음)
     row: dict = field(default_factory=dict)
     note: str = ""             # 찾은 방식 설명 (예: 'KDC 행이 없어 UL 규격 공통값')
+    od_range: tuple[float, float] | None = None   # 같은 표기에 맞는 제품이 여럿일 때 외경 범위
+    cores: str = ""            # '4C', '2P' …
 
     @property
     def label(self) -> str:
@@ -68,8 +70,12 @@ class Wire:
     def summary(self) -> str:
         r = self.row
         bits = [f"도체 {self.mm2:g} mm²"]
+        if self.cores and self.cores != "1C":
+            bits.insert(0, self.cores)
         if self.od:
             bits.append(f"외경 {self.od:g} mm")
+        elif self.od_range:
+            bits.append(f"외경 {self.od_range[0]:g}~{self.od_range[1]:g} mm")
         if r.get("rated_voltage_V"):
             bits.append(f"{r.get('rated_voltage_V')} V")
         if r.get("temp_C"):
@@ -86,16 +92,32 @@ _STYLE = re.compile(r"(?:\bUL|\bAWM|STYLE)\s*[-#.]?\s*(\d{4,5})(?!\d)", re.IGNOR
 _AWG = re.compile(r"(?:AWG\s*#?\s*([1-4]/0|\d{1,2})(?![\d/])|(?<![\d/.])([1-4]/0|\d{1,2})\s*(?:AWG|GA\b))", re.IGNORECASE)
 
 
+_CORES = re.compile(r"(?<![\d.])(\d{1,2})\s*(C|CORE|CORES|심|P|PAIR|PR|쌍)(?![A-Z0-9])", re.IGNORECASE)
+_TYPES = re.compile(r"(?<![A-Z0-9])(MTW|STO/TC|STO|SVT|SJT|TFR-CVV|VCT)(?![A-Z0-9])", re.IGNORECASE)
+
+
 def parse_wire(spec: str) -> dict | None:
     """Specification 에서 전선 표기를 읽는다. 반환: {maker, style, awg} (없는 값은 None). AWG 가 없으면 None."""
     text = str(spec or "")
     m = _AWG.search(text)
-    if not m:
-        return None
-    awg = (m.group(1) or m.group(2)).upper()
+    if m:
+        awg = (m.group(1) or m.group(2)).upper()
+    else:
+        q = re.search(r"(?<![\d.])(\d+(?:\.\d+)?)\s*(?:SQ|MM2|MM²|㎟)", text, re.IGNORECASE)   # 'TFR-CVV 2.5SQ 4C'
+        if not q:
+            return None
+        awg = f"{float(q.group(1)):g}SQ"
     st = _STYLE.search(text)
     maker = next((name for name, pat in _MAKERS if re.search(pat, text, re.IGNORECASE)), None)
-    return {"maker": maker, "style": f"UL{st.group(1)}" if st else None, "awg": awg}
+    c = _CORES.search(text)
+    cores = None
+    if c:
+        cores = str(int(c.group(1))) + ("P" if c.group(2).upper() in ("P", "PAIR", "PR", "쌍") else "C")
+    style = f"UL{st.group(1)}" if st else None
+    if not style:
+        t = _TYPES.search(text)
+        style = t.group(1).upper() if t else None
+    return {"maker": maker, "style": style, "awg": awg, "cores": cores}
 
 
 def awg_to_mm2(awg: str) -> float | None:
@@ -173,7 +195,9 @@ class PartsDb:
         self.parts: dict[str, DbPart] = {}
         self.pairs: dict[tuple[str, str], tuple[str, str, str]] = {}
         self.size_accept: dict[str, set[str]] = {}
-        self.wires: dict[tuple[str, str, str], Wire] = {}     # (제조사, 형식, AWG) → 전선
+        self.wires: dict[tuple[str, str, str], list[Wire]] = {}   # (제조사, 형식, AWG) → 전선들
+        self.wire_parts: dict[str, Wire] = {}                      # 카탈로그 품번(pn_norm) → 전선
+        self._wire_patterns: list[tuple[str, re.Pattern]] = []
         self.error = ""
         self._mtime = None
         self._patterns: list[tuple[str, re.Pattern]] = []
@@ -203,7 +227,7 @@ class PartsDb:
         except Exception as e:                       # noqa: BLE001
             self.error = f"내장 부품 DB를 열지 못했습니다: {e}"
             return
-        parts, pairs, accept, wires = {}, {}, {}, {}
+        parts, pairs, accept, wires, wparts = {}, {}, {}, {}, {}
         try:
             for sheet in SHEETS:
                 if sheet not in wb.sheetnames:
@@ -228,16 +252,21 @@ class PartsDb:
             if "Wires" in wb.sheetnames:
                 for row in _rows(wb["Wires"]):
                     st = norm_code(row.get("style"))
-                    awg = norm_code(row.get("awg"))
                     mm2 = _num(row.get("conductor_mm2")) or _num(row.get("size_mm2"))
+                    awg = norm_code(row.get("awg")) or (f"{_num(row.get('size_mm2')):g}SQ" if _num(row.get("size_mm2")) else "")
                     if not st or not awg or not mm2:
                         continue
                     mfr = norm_code(row.get("manufacturer")) or "UL규격공통"
-                    wires[(mfr, st, awg)] = Wire(str(row.get("wire_id") or f"{st} {awg}AWG"), str(row.get("manufacturer") or ""),
-                                                 st, awg, mm2, _num(row.get("od_mm")), row)
+                    w = Wire(str(row.get("wire_id") or f"{st} {awg}AWG"), str(row.get("manufacturer") or ""),
+                             st, awg, mm2, _num(row.get("od_mm")), row, cores=str(row.get("cores") or ""))
+                    wires.setdefault((mfr, st, awg), []).append(w)
+                    pn = norm_code(row.get("pn_norm"))
+                    if pn:
+                        wparts[pn] = w
         finally:
             wb.close()
-        self.parts, self.pairs, self.size_accept, self.wires = parts, pairs, accept, wires
+        self.parts, self.pairs, self.size_accept, self.wires, self.wire_parts = parts, pairs, accept, wires, wparts
+        self._wire_patterns = [(k, _key_pattern(k)) for k in sorted(wparts, key=len, reverse=True)]
         self._patterns = [(k, _key_pattern(k)) for k in sorted(parts, key=lambda k: len(re.sub(r"[^0-9A-Z]", "", k)), reverse=True)
                           if len(re.sub(r"[^0-9A-Z]", "", k)) >= 3]
         self._mtime, self.error = mtime, ""
@@ -266,34 +295,72 @@ class PartsDb:
 
     def find_wire(self, spec: str) -> Wire | None:
         """
-        Specification 의 전선 표기(제조사·UL 형식·AWG)로 Wires 시트의 행을 찾는다.
-          1) 제조사 + 형식 + AWG 가 같은 행
-          2) 없으면 'UL 규격 공통' 의 같은 형식 + AWG 행 (어느 업체 것도 같은 형식이면 규격상 같은 굵기)
-          3) 형식은 있는데 Wires 에 그 굵기가 없으면 AWG 환산 단면적만 (외경 없음)
-        형식 표기가 없으면 None (AWG 만 있는 표기는 assembly.wire_size 가 처리).
+        Specification 의 전선 표기로 Wires 시트의 전선을 찾는다.
+          1) 카탈로그 품번 (예: 일산 'A2404C-026044') → 그 제품 (외경까지 정확)
+          2) 제조사 + 형식 + AWG (+ 심수 '4C'/'2P') 가 맞는 업체 행
+             - 맞는 제품이 여럿(차폐 유무 등)이면 도체 단면적은 공통값, 외경은 범위로
+          3) 없으면 'UL 규격 공통' 의 같은 형식 + AWG 행
+          4) 그래도 없으면 다른 업체 행의 도체 단면적(외경은 쓰지 않음), 끝으로 AWG 환산값
+        형식 표기(UL1007, MTW …)도 품번도 없으면 None (AWG 만 있는 표기는 assembly.wire_size 가 처리).
         """
         self.load()
+        key = norm_code(spec)
+        if key in self.wire_parts:
+            return self.wire_parts[key]
+        if self.wire_parts:
+            text = re.sub(r"\s+", " ", str(spec)).upper()
+            for k, pat in self._wire_patterns:
+                if pat.search(text):
+                    return self.wire_parts[k]
         w = parse_wire(spec)
         if not w or not w["style"]:
             return None
-        st, awg = norm_code(w["style"]), norm_code(w["awg"])
+        st, awg, cores = norm_code(w["style"]), norm_code(w["awg"]), w["cores"]
+        size = w["awg"] if w["awg"].endswith("SQ") else f"{w['awg']}AWG"
+        label = f"{(w['maker'] + ' ') if w['maker'] else ''}{w['style']} {size}" + (f" {cores}" if cores else "")
+
+        def merge(cands: list[Wire], note: str) -> Wire | None:
+            if cores:
+                cands = [c for c in cands if c.cores.upper() == cores.upper()] or \
+                        ([] if any(c.cores and c.cores != "1C" for c in cands) else cands)
+            if not cands:
+                return None
+            if len(cands) == 1:
+                c = cands[0]
+                return Wire(c.wire_id, c.manufacturer, c.style, c.awg, c.mm2, c.od, c.row, note, cores=c.cores)
+            mm2 = min(c.mm2 for c in cands)
+            ods = [c.od for c in cands if c.od]
+            od = ods[0] if ods and len(ods) == len(cands) and max(ods) - min(ods) < 0.05 else None
+            rng = (min(ods), max(ods)) if ods and od is None and len(ods) == len(cands) else None
+            ids = ", ".join(c.wire_id for c in cands[:4]) + (" …" if len(cands) > 4 else "")
+            extra = f"맞는 제품 {len(cands)}개({ids})"
+            if rng:
+                extra += " — 외경은 범위로 판정, 정확히 하려면 카탈로그 품번을 적으세요"
+            elif not cores and any(c.cores and c.cores != "1C" for c in cands):
+                extra += " — 심수(예: 4C)를 적으면 외경도 판정"
+            return Wire(label, cands[0].manufacturer, cands[0].style, cands[0].awg, mm2, od, cands[0].row,
+                        "; ".join(x for x in (note, extra) if x), od_range=rng, cores=cores or "")
+
         if w["maker"]:
-            hit = self.wires.get((norm_code(w["maker"]), st, awg))
+            hit = merge(self.wires.get((norm_code(w["maker"]), st, awg), []), f"{w['maker']} 카탈로그 값")
             if hit:
                 return hit
-        for (mfr, s2, a2), hit in self.wires.items():
-            if s2 == st and a2 == awg and mfr == "UL규격공통":
-                note = f"{w['maker']} 업체 값이 DB에 없어 UL 규격 공통값" if w["maker"] else "UL 규격 공통값"
-                return Wire(hit.wire_id, hit.manufacturer, hit.style, hit.awg, hit.mm2, hit.od, hit.row, note)
-        for (mfr, s2, a2), hit in self.wires.items():            # 다른 업체의 같은 형식·굵기 (예: ILSAN UL1283)
-            if s2 == st and a2 == awg:
-                return Wire(hit.wire_id, hit.manufacturer, hit.style, hit.awg, hit.mm2, hit.od, hit.row,
-                            f"{hit.manufacturer} 카탈로그 값 사용")
-        mm2 = awg_to_mm2(awg)
+        gen = self.wires.get(("UL규격공통", st, awg))
+        if gen:
+            g = gen[0]
+            note = f"{w['maker']} 업체 값이 DB에 없어 UL 규격 공통값" if w["maker"] else "UL 규격 공통값"
+            od = g.od if (not cores or cores == "1C") else None
+            return Wire(label if cores else g.wire_id, g.manufacturer, g.style, g.awg, g.mm2, od, g.row, note, cores=cores or "")
+        others = [x for (m2, s2, a2), lst in self.wires.items() if s2 == st and a2 == awg for x in lst]
+        if others:
+            o = others[0]
+            return Wire(label, o.manufacturer, o.style, o.awg, min(x.mm2 for x in others), None, o.row,
+                        f"제조사 표기가 없어 {o.manufacturer} 카탈로그의 도체 단면적만 사용, 외경은 쓰지 않음", cores=cores or "")
+        mm2 = float(awg[:-2]) if awg.endswith("SQ") else awg_to_mm2(awg)
         if mm2 is None:
             return None
-        label = f"{(w['maker'] + ' ') if w['maker'] else ''}{w['style']} {w['awg']}AWG"
-        return Wire(label, w["maker"] or "", st, awg, round(mm2, 3), None, {}, "Wires 시트에 없는 형식·굵기라 AWG 환산값, 외경 없음")
+        return Wire(label, w["maker"] or "", st, awg, round(mm2, 3), None, {}, "Wires 시트에 없는 형식·굵기라 표기 굵기(AWG 환산)만, 외경 없음",
+                    cores=cores or "")
 
     # ---------------- 판정 ----------------
     def accepts(self, hood_size: str, insert_size: str) -> bool:
@@ -407,17 +474,21 @@ class PartsDb:
             return "ok", [txt + " → 범위 안 [R04]"]
         return "ng", [txt + " → 범위 밖 [R04]"]
 
-    def check_cable_od(self, gland: DbPart, od: float, src: str) -> tuple[str, list[str]] | None:
-        """글랜드 고정 범위 ↔ 케이블 외경(mm) [R09]"""
+    def check_cable_od(self, gland: DbPart, od: float, src: str, od_max: float | None = None) -> tuple[str, list[str]] | None:
+        """글랜드 고정 범위 ↔ 케이블 외경(mm) [R09]. od_max 를 주면 외경 범위(od~od_max)로 판정."""
         if gland.kind != "글랜드":
             return None
         lo, hi = _num(gland.get("clamp_min_mm")), _num(gland.get("clamp_max_mm"))
         if lo is None or hi is None:
             return None
-        txt = f"케이블 외경 {od:g} mm ({src}) / {gland.part_number} 고정 범위 {lo:g}~{hi:g} mm"
-        if lo <= od <= hi:
+        top = od_max if od_max is not None else od
+        shown = f"{od:g}" if top == od else f"{od:g}~{top:g}"
+        txt = f"케이블 외경 {shown} mm ({src}) / {gland.part_number} 고정 범위 {lo:g}~{hi:g} mm"
+        if lo <= od and top <= hi:
             return "ok", [txt + " → 범위 안 [R09]"]
-        return "ng", [txt + " → 범위 밖 [R09]"]
+        if top < lo or od > hi:
+            return "ng", [txt + " → 범위 밖 [R09]"]
+        return "unknown", [txt + " → 일부만 범위 안, 정확한 제품(품번)이나 외경 Ø 표기 필요 [R09]"]
 
 
 def _key_pattern(key: str) -> re.Pattern:
@@ -472,7 +543,7 @@ if __name__ == "__main__":
     if d.error:
         print(d.error)
         sys.exit(1)
-    print(f"{d.path}: 부품 {len(d.parts)}개, 조합표 {len(d.pairs) // 2}쌍, 전선 {len(d.wires)}개")
+    print(f"{d.path}: 부품 {len(d.parts)}개, 조합표 {len(d.pairs) // 2}쌍, 전선 {sum(len(v) for v in d.wires.values())}개")
     args = sys.argv[1:]
     if len(args) == 2:
         pa, pb = d.find(args[0]), d.find(args[1])

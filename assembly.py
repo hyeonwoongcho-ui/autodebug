@@ -200,6 +200,11 @@ def check_pair_offline(a: PartRef, b: PartRef) -> tuple[str, list[str]] | None:
             r = d.check_cable_od(x.db, od[0], od[1])
             if r:
                 return r
+        elif y.wire and y.wire.od_range:                 # 맞는 제품이 여럿이면 외경 범위로
+            lo, hi = y.wire.od_range
+            r = d.check_cable_od(x.db, lo, f"내장 전선 DB {y.wire.label} 맞는 제품들의 외경", hi)
+            if r:
+                return r
     return None
 
 
@@ -255,8 +260,9 @@ def check_pair(a: PartRef, b: PartRef) -> tuple[str, list[str]]:
     errs = [f"{r.label}: {r.error}" for r in (a, b) if r.error]
     missing = [r.label for r in (a, b) if r.part is None and r.db is None and r.wire is None and not r.error]
     for x, y in ((a, b), (b, a)):
-        if y.wire and x.db and x.db.kind == "글랜드" and not y.wire.od:
-            reasons.append(f"{y.label}: 다심 케이블이라 내장 전선 DB에 외경이 없음 → 도면 Specification에 'Ø7.5' 처럼 외경을 적으면 판정됨 [R09]")
+        if y.wire and x.db and x.db.kind == "글랜드" and not y.wire.od and not y.wire.od_range:
+            reasons.append(f"{y.label}: 내장 전선 DB로 외경을 정할 수 없음 ({y.wire.note or '다심 케이블'}) → "
+                           f"카탈로그 품번이나 'Ø7.5' 같은 외경을 Specification에 적으면 판정됨 [R09]")
         elif y.wire and x.db:
             reasons.append(f"{x.label}: 전선 적용 범위 또는 케이블 고정 범위 값이 DB에 없음")
     if errs:
