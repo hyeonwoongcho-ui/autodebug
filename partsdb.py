@@ -31,7 +31,7 @@ import re
 from dataclasses import dataclass, field
 
 DEFAULT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "harness_parts_db.xlsx")
-SHEETS = {"Inserts": "인서트", "Contacts": "컨택트", "Hoods_Housings": None, "Glands": "글랜드", "Others": None}
+SHEETS = {"Inserts": "인서트", "Connectors": "커넥터", "Contacts": "컨택트", "Hoods_Housings": None, "Glands": "글랜드", "Others": None}
 WIRE_TOL = 0.10            # 전선 규격 비교 여유 (10%)
 
 B_GROUP = {"Han B": "B", "Han M": "B", "Han EMC/B": "B", "Han B HMC": "B",
@@ -85,6 +85,8 @@ class DbPart:
 def _kind(sheet: str, row: dict) -> str:
     if sheet == "Hoods_Housings":
         return "후드" if row.get("type") == "후드" else "하우징"
+    if sheet == "Others" and "쐐기" in str(row.get("type") or ""):
+        return "쐐기"
     return SHEETS.get(sheet) or "기타"
 
 
@@ -103,7 +105,7 @@ class PartsDb:
         self.size_accept: dict[str, set[str]] = {}
         self.error = ""
         self._mtime = None
-        self._keys_by_len: list[str] = []
+        self._patterns: list[tuple[str, re.Pattern]] = []
 
     # ---------------- 읽기 ----------------
     @property
@@ -155,7 +157,8 @@ class PartsDb:
         finally:
             wb.close()
         self.parts, self.pairs, self.size_accept = parts, pairs, accept
-        self._keys_by_len = sorted(parts, key=len, reverse=True)
+        self._patterns = [(k, _key_pattern(k)) for k in sorted(parts, key=lambda k: len(re.sub(r"[^0-9A-Z]", "", k)), reverse=True)
+                          if len(re.sub(r"[^0-9A-Z]", "", k)) >= 3]
         self._mtime, self.error = mtime, ""
 
     # ---------------- 부품 찾기 ----------------
@@ -163,8 +166,10 @@ class PartsDb:
         """
         Specification 글자에서 DB 품번을 찾는다.
           1) 글자 전체(공백 제거·대문자)가 품번과 같으면 그 부품
-          2) 아니면 글자 안에 들어 있는 DB 품번 중 가장 긴 것 (예: 'HARTING 09 33 016 2602 Han E 16 M')
-             숫자로 된 품번은 앞뒤가 다른 숫자에 붙어 있으면 인정하지 않음
+          2) 아니면 글자 안에 들어 있는 DB 품번 중 가장 긴 것
+             - 품번 글자 사이의 공백·'-' 차이는 무시 ('09 33 016 2602' = '09330162602', '39-01-2040' = '39012040')
+             - 숫자 품번 앞의 0 은 무시 (Molex 10자리 표기 '0039012040' = '39-01-2040')
+             - 품번 앞뒤가 다른 글자/숫자에 붙어 있으면 인정하지 않음
         """
         self.load()
         key = norm_code(spec)
@@ -172,18 +177,10 @@ class PartsDb:
             return None
         if key in self.parts:
             return self.parts[key]
-        for k in self._keys_by_len:
-            if len(k) < 6:
-                continue
-            start = key.find(k)
-            while start >= 0:
-                end = start + len(k)
-                before = key[start - 1] if start else ""
-                after = key[end] if end < len(key) else ""
-                if not (k[0].isdigit() and before.isdigit()) and not (k[-1].isdigit() and after.isdigit()) \
-                        and not (k[-1].isalpha() and after.isalpha()):
-                    return self.parts[k]
-                start = key.find(k, start + 1)
+        text = re.sub(r"\s+", " ", str(spec)).upper()
+        for k, pat in self._patterns:
+            if pat.search(text):
+                return self.parts[k]
         return None
 
     # ---------------- 판정 ----------------
@@ -217,11 +214,11 @@ class PartsDb:
         x = {a.kind: a, b.kind: b}
         g = lambda p, k: str(p.get(k, "") or "").strip()            # noqa: E731
 
-        if a.kind == b.kind == "인서트":
+        if a.kind == b.kind and a.kind in ("인서트", "커넥터"):
             if g(a, "mate_key") != g(b, "mate_key"):
-                return "ng", [f"인서트 극 배열이 다름 ({g(a, 'mate_key')} ↔ {g(b, 'mate_key')}) [R01]"]
+                return "ng", [f"{a.kind} 짝 키(극 배열)가 다름 ({g(a, 'mate_key')} ↔ {g(b, 'mate_key')}) [R01]"]
             if g(a, "gender") == g(b, "gender"):
-                return "ng", [f"두 인서트 성별이 같음 ({g(a, 'gender')}) [R01]"]
+                return "ng", [f"두 {a.kind}의 수/암이 같음 ({g(a, 'gender')}) [R01]"]
             return "unknown", ["같은 극 배열·성별 반대이나 조합표에 없음 (제조사/시리즈 확인 필요) [R01]"]
 
         if "인서트" in kinds and kinds & {"후드", "하우징"}:
@@ -232,15 +229,27 @@ class PartsDb:
                 return "ng", [f"크기가 맞지 않음 (인서트 {g(i, 'size')} ↔ {h.kind} {g(h, 'size')}) [R02]"]
             return "unknown", ["크기는 맞으나 조합표에 없음 (제조사 다름 등) [R02]"]
 
-        if kinds == {"인서트", "컨택트"}:
-            i, c = x["인서트"], x["컨택트"]
+        if "컨택트" in kinds and kinds & {"인서트", "커넥터"} and len(kinds) == 2:
+            c = x["컨택트"]; i = a if c is b else b
             if not g(i, "contact_series"):
-                return "unknown", ["인서트의 사용 컨택트 계열 정보 없음 (크림프가 아니거나 미확인) [R03]"]
+                return "unknown", [f"{i.kind}의 사용 컨택트 계열 정보 없음 (크림프가 아니거나 미확인) [R03]"]
             if g(i, "contact_series") != g(c, "series"):
-                return "ng", [f"컨택트 계열이 다름 (인서트는 {g(i, 'contact_series')} 용, 컨택트는 {g(c, 'series')}) [R03]"]
-            if g(i, "gender") != g(c, "gender"):
-                return "ng", [f"성별이 다름 (인서트 {g(i, 'gender')}, 컨택트 {g(c, 'gender')}) [R03]"]
+                return "ng", [f"컨택트 계열이 다름 ({i.kind}는 {g(i, 'contact_series')} 용, 컨택트는 {g(c, 'series')}) [R03]"]
+            need = g(i, "contact_gender") or g(i, "gender")
+            if need != "any" and g(c, "gender") and need != g(c, "gender"):
+                return "ng", [f"성별이 다름 ({i.kind}에는 {need} 컨택트, 이 컨택트는 {g(c, 'gender')}) [R03]"]
+            if i.manufacturer != c.manufacturer:
+                return "unknown", [f"컨택트 계열은 같으나 제조사 다름({i.manufacturer} ↔ {c.manufacturer}) – 호환품 확인 필요 [R03]"]
             return "ok", [f"컨택트 계열 {g(c, 'series')}, 성별 일치 [R03]"]
+
+        if kinds == {"커넥터", "쐐기"}:
+            w, c = x["쐐기"], x["커넥터"]
+            mk, ck = g(w, "mate_key"), g(c, "mate_key")
+            if not (mk == ck or (mk.endswith("*") and re.fullmatch(re.escape(mk[:-1]) + r"[A-D]", ck))):
+                return "ng", [f"쐐기가 다른 하우징용 ({w.part_number}: {mk} ↔ 하우징 {ck}) [R14]"]
+            if g(w, "gender") != g(c, "gender"):
+                return "ng", ["쐐기가 리셉터클/플러그 반대용 [R14]"]
+            return "ok", [f"{ck}용 쐐기 [R14]"]
 
         if kinds == {"후드", "하우징"}:
             h, s = x["후드"], x["하우징"]
@@ -276,7 +285,7 @@ class PartsDb:
 
     def check_wire(self, part: DbPart, sq: float, src: str) -> tuple[str, list[str]] | None:
         """컨택트/인서트 적용 전선 범위 ↔ 전선 규격(mm²) [R04/R05]"""
-        if part.kind not in ("컨택트", "인서트"):
+        if part.kind not in ("컨택트", "인서트", "커넥터"):
             return None
         lo, hi = _num(part.get("wire_min_mm2")), _num(part.get("wire_max_mm2"))
         if lo is None or hi is None:
@@ -297,6 +306,17 @@ class PartsDb:
         if lo <= od <= hi:
             return "ok", [txt + " → 범위 안 [R09]"]
         return "ng", [txt + " → 범위 밖 [R09]"]
+
+
+def _key_pattern(key: str) -> re.Pattern:
+    chars = [c for c in key if c.isalnum()]
+    body = r"[\s\-]*".join(re.escape(c) for c in chars)
+    if chars[0].isdigit():
+        pre = r"(?<![0-9])(?:0[\s\-]*)*"          # 앞쪽 0 허용, 바로 앞이 숫자면 안 됨 (글자는 허용: 'HARTING09…')
+    else:
+        pre = r"(?<![0-9A-Z])"
+    post = r"(?![0-9])" if chars[-1].isdigit() else r"(?![0-9A-Z])"
+    return re.compile(pre + body + post)
 
 
 def _rows(ws):
