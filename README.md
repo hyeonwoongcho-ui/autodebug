@@ -14,6 +14,9 @@
 - 화면 왼쪽 위 **도면 종류**에서 하네스 / 특주 / 공수 중 하나를 고릅니다 (마지막으로 고른 종류를 기억).
   지금까지 만든 검토(part list 읽기, 번호 네모 대조, 조립/체결·부품/전선 DB)와 아래 세 도구는 **하네스 도면에만** 적용됩니다.
   특주·공수 도면은 아직 검토 항목이 없어서 '검토 항목 없음'으로 표시됩니다.
+- **엑셀에 개체로 넣은 PDF**: 엑셀(.xlsx/.xlsm/.xlsb/.xls)을 창에 끌어다 놓거나 [PDF·엑셀 열기]로 열면,
+  [삽입 → 개체]로 넣은 PDF 를 꺼내 바로 검토합니다. PDF 가 여러 개면 고르는 창이 뜨고, [다른 첨부 PDF]로 바꿔 볼 수 있습니다.
+  그림(이미지)으로 붙인 도면은 PDF 가 아니라서 찾지 못합니다.
 - 화면 위 오른쪽 버튼 (하네스 도면일 때만)
   - **좌표 수집기**: 도면에서 part list 등 기준 영역을 찍는 창을 엽니다.
   - **부품·전선 DB 조회**: 품번(또는 `ILSAN UL1007 22AWG` 같은 전선 표기)을 넣으면 정보, 두 개를 넣으면 체결 판정.
@@ -27,7 +30,7 @@
 ```
 pip install -r requirements.txt
 python harness_check.py                      # 도면 검토 화면
-python harness_check.py 도면.pdf              # 바로 열고 검토
+python harness_check.py 도면.pdf|도면.xlsx    # 바로 열고 검토 (엑셀이면 안에 든 PDF 개체)
 python harness_check.py --type 특주 도면.pdf   # 도면 종류를 골라서 시작 (하네스 / 특주 / 공수)
 python harness_check.py --picker [도면.pdf]   # 좌표 수집기
 python harness_check.py review 도면.pdf|폴더 [--type 특주]  # 글자로 검토 결과
@@ -87,6 +90,8 @@ python review.py 도면폴더            # 폴더 안 PDF 전부
 | `harness_check.py` | 하나로 묶은 실행 진입점 (화면 / 좌표 수집기 / review / db) |
 | `apppaths.py` | 파일 위치 (소스 실행·exe 실행 공통, exe 옆 사용자 파일) |
 | `coordio.py` | coordinates.py 읽기/쓰기 |
+| `excel_pdf.py` | 엑셀 안 '개체 삽입' PDF 꺼내기 (`python excel_pdf.py 파일.xlsx [저장폴더]`) |
+| `tests/` | 시험용 엑셀 만들기(`make_test_excels.py`)와 시험 파일 |
 | `HarnessCheck.spec`, `build_exe.bat`, `.github/workflows/build-windows.yml` | 윈도우 exe 만들기 (자동 빌드 → Releases latest) |
 | `coordinates.py` | 기준 좌표 (pdf_coord_picker.py로 생성) |
 | `assembly.py` | 붙어 있는 네모 묶기, 두 부품 체결 판정 규칙 |

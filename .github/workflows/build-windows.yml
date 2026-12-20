@@ -39,8 +39,12 @@ jobs:
           Push-Location smoke
           $env:PYTHONIOENCODING = "utf-8"
           .\HarnessCheck.exe db "09 33 016 2602" "09 33 016 2702" | Tee-Object -FilePath out.txt
+          .\HarnessCheck.exe --selftest | Tee-Object -FilePath self.txt
+          .\HarnessCheck.exe review ..\tests\data\multi_pdf.xlsx | Tee-Object -FilePath xl.txt
           Pop-Location
-          if (-not (Select-String -Path smoke\out.txt -Pattern "R01" -Quiet)) { throw "smoke test failed" }
+          if (-not (Select-String -Path smoke\out.txt -Pattern "R01" -Quiet)) { throw "smoke test failed (db)" }
+          if (-not (Select-String -Path smoke\self.txt -Pattern "dnd=ok" -Quiet)) { throw "smoke test failed (drag and drop)" }
+          if ((Select-String -Path smoke\xl.txt -Pattern "Part list").Count -lt 2) { throw "smoke test failed (excel pdf)" }
 
       - name: Package
         shell: pwsh
@@ -57,7 +61,7 @@ jobs:
           path: HarnessCheck-windows.zip
 
       - name: Publish release 'latest'
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        if: github.ref == 'refs/heads/main'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

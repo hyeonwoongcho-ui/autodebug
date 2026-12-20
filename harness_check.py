@@ -3,7 +3,7 @@
 =================================================
 
     python harness_check.py                      # 도면 검토 화면
-    python harness_check.py 도면.pdf              # 도면 검토 화면 + 바로 검토
+    python harness_check.py 도면.pdf|도면.xlsx    # 도면 검토 화면 + 바로 검토 (엑셀이면 안에 든 PDF 개체)
     python harness_check.py --type 특주 [도면.pdf] # 도면 종류를 골라서 시작 (하네스 / 특주 / 공수)
     python harness_check.py --picker [도면.pdf]   # 좌표 수집기
     python harness_check.py review 도면.pdf|폴더  # 글자로 검토 결과 출력 (--type 특주, --debug 가능)
@@ -74,6 +74,22 @@ def main(argv=None):
         return
     if argv and argv[0] == "db":
         db_cli(argv[1:])
+        return
+    if argv and argv[0] == "--selftest":           # 빌드 확인용: 필요한 부품이 exe 안에 다 있는지
+        import excel_pdf  # noqa: F401
+        import olefile  # noqa: F401
+        import partsdb
+        try:
+            from tkinterdnd2 import TkinterDnD
+            root = TkinterDnD.Tk()                  # tkdnd 라이브러리까지 실제로 불러 봄
+            root.withdraw()
+            root.destroy()
+            dnd = "ok"
+        except Exception as e:                      # noqa: BLE001
+            dnd = f"없음 ({e})"
+        d = partsdb.db()
+        d.load()
+        print(f"selftest: excel=ok dnd={dnd} parts={len(d.parts)} wires={sum(len(v) for v in d.wires.values())}")
         return
     if argv and argv[0] in ("-h", "--help"):
         print(__doc__)

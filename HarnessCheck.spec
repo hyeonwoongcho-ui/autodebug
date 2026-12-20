@@ -5,14 +5,18 @@
 # 환경 변수 HC_CONSOLE=1 이면 글자 출력 창이 있는 버전으로 만든다 (명령줄 review/db 용).
 import os
 
+from PyInstaller.utils.hooks import collect_all
+
 block_cipher = None
+dnd_datas, dnd_bins, dnd_hidden = collect_all("tkinterdnd2")      # 끌어다 놓기 (tkdnd 라이브러리 포함)
 
 a = Analysis(
     ["harness_check.py"],
     pathex=[],
-    binaries=[],
-    datas=[(os.path.join("data", "harness_parts_db.xlsx"), "data"), ("coordinates.py", ".")],
-    hiddenimports=["review_app", "pdf_coord_picker", "review", "partsdb", "assembly", "digikey", "coordio", "openpyxl"],
+    binaries=dnd_bins,
+    datas=[(os.path.join("data", "harness_parts_db.xlsx"), "data"), ("coordinates.py", ".")] + dnd_datas,
+    hiddenimports=["review_app", "pdf_coord_picker", "review", "partsdb", "assembly", "digikey", "coordio", "openpyxl",
+                   "excel_pdf", "olefile"] + dnd_hidden,
     hookspath=[],
     runtime_hooks=[],
     excludes=["matplotlib", "numpy.tests", "pandas", "PIL.ImageQt", "PyQt5", "PySide6"],

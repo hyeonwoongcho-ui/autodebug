@@ -3,7 +3,8 @@
 
     python review.py 도면.pdf            # 검토 결과를 글자로 출력
     python review.py 도면.pdf --debug    # + part list 확인용 PNG 저장
-    python review.py 도면폴더            # 폴더 안 PDF 전부
+    python review.py 도면폴더            # 폴더 안 PDF 전부 (엑셀 안 PDF 개체 포함)
+    python review.py 도면.xlsx           # 엑셀에 '개체 삽입'으로 넣은 PDF 전부
     python review.py 도면.pdf --type 특주  # 도면 종류: 하네스(기본) / 특주 / 공수
 
 화면 프로그램(review_app.py)도 이 파일의 검토 항목을 그대로 불러다 씁니다.
@@ -42,6 +43,7 @@ import pymupdf
 
 import apppaths
 import digikey
+import excel_pdf
 import partsdb
 from coordio import load_coordinates
 from assembly import PartRef, adjacent_pairs, check_pair, groups_from_pairs, union_rect
@@ -509,7 +511,7 @@ def reference_overlays(doc: pymupdf.Document, drawing_type: str = DEFAULT_TYPE) 
     return out
 
 
-def _print(results, pdf_path, debug, dtype=DEFAULT_TYPE):
+def _print(results, pdf_path, debug, dtype=DEFAULT_TYPE, doc=None):
     print(f"\n=== {os.path.basename(pdf_path)} ({DRAWING_TYPES[dtype]} 도면) ===")
     for r in results:
         print(f"\n[{STATUS_TEXT[r.status]}] {r.name}: {r.summary}")
@@ -519,17 +521,16 @@ def _print(results, pdf_path, debug, dtype=DEFAULT_TYPE):
             for i, row in enumerate(r.table.rows, 1):
                 print(f"    {i:>3}. " + " | ".join(f"{c}={v}" for c, v in zip(r.table.columns, row)))
     pl = next((r for r in results if r.name == PART_LIST and r.data), None)
-    if debug and pl:
-        with pymupdf.open(pdf_path) as doc:
-            out = os.path.splitext(pdf_path)[0] + "_partlist.png"
-            page = ReviewContext(doc, pdf_path).page(PART_LIST_KEY)
-            save_debug_image(page, pl.data, out)
-            print(f"\n  확인용 그림 저장: {out}")
+    if debug and pl and doc is not None:
+        out = os.path.splitext(pdf_path)[0] + "_partlist.png"
+        page = ReviewContext(doc, pdf_path).page(PART_LIST_KEY)
+        save_debug_image(page, pl.data, out)
+        print(f"\n  확인용 그림 저장: {out}")
 
 
 def main():
     ap = argparse.ArgumentParser(description="도면 PDF 검토 (글자 출력)")
-    ap.add_argument("path", help="PDF 파일 또는 PDF가 들어 있는 폴더")
+    ap.add_argument("path", help="PDF 파일, PDF 가 든 엑셀, 또는 그런 파일이 들어 있는 폴더")
     ap.add_argument("--debug", action="store_true", help="part list 확인용 PNG 저장")
     ap.add_argument("--type", default=DRAWING_TYPES[DEFAULT_TYPE],
                     help="도면 종류: " + " / ".join(DRAWING_TYPES.values()) + f" (기본 {DRAWING_TYPES[DEFAULT_TYPE]})")
@@ -539,14 +540,34 @@ def main():
     except ValueError as e:
         sys.exit(str(e))
 
-    files = sorted(glob.glob(os.path.join(args.path, "*.pdf"))) if os.path.isdir(args.path) else [args.path]
+    if os.path.isdir(args.path):
+        files = sorted(f for f in glob.glob(os.path.join(args.path, "*"))
+                       if (f.lower().endswith(".pdf") or excel_pdf.is_excel(f))
+                       and not os.path.basename(f).startswith("~$"))      # 엑셀이 열려 있을 때 생기는 잠금 파일 제외
+    else:
+        files = [args.path]
     if not files:
         sys.exit("PDF 파일이 없습니다.")
     for f in files:
+        if excel_pdf.is_excel(f):
+            try:
+                items = excel_pdf.extract_pdfs(f)
+            except Exception as e:                       # noqa: BLE001
+                print(f"\n=== {os.path.basename(f)} === 엑셀을 읽지 못함: {e}")
+                continue
+            if not items:
+                print(f"\n=== {os.path.basename(f)} === PDF 개체 없음")
+            for it in items:
+                where = f" › {it.sheet}" if it.sheet else ""
+                name = f"{os.path.basename(f)}{where} › {it.name}"
+                pdf_path = os.path.join(os.path.dirname(f), os.path.splitext(it.name)[0] + ".pdf")
+                with pymupdf.open(stream=it.data, filetype="pdf") as doc:
+                    results = run_review(doc, pdf_path, dtype)
+                    _print(results, name, args.debug, dtype, doc)
+            continue
         with pymupdf.open(f) as doc:
             results = run_review(doc, f, dtype)
-        _print(results, f, args.debug, dtype)
-
+            _print(results, f, args.debug, dtype, doc)
 
 if __name__ == "__main__":
     main()

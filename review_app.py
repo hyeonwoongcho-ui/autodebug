@@ -8,18 +8,23 @@
   - 오른쪽 위 목록에서 항목을 고르면 도면에서 해당 위치를 강조합니다.
   - 오른쪽 아래 표(예: part list 품목)에서 행을 고르면 도면에서 그 행을 강조합니다.
   - 새 검토 항목은 review.py 에 @check 로 추가하면 이 화면에 자동으로 나타납니다.
-  - (선택) pip install tkinterdnd2 를 하면 PDF 파일을 창에 끌어다 놓아 열 수 있습니다.
+  - 엑셀(.xlsx/.xlsm/.xlsb/.xls)을 열면 그 안에 '개체 삽입'으로 넣은 PDF 를 꺼내서 엽니다
+    (여러 개면 고르는 창, 나중에 [다른 첨부 PDF] 로 바꿔 보기).
+  - pip install tkinterdnd2 를 하면 PDF·엑셀 파일을 창에 끌어다 놓아 열 수 있습니다 (exe 에는 들어 있음).
 """
 
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 import pymupdf
 
 import apppaths
+import excel_pdf
 import partsdb
 import review
 from assembly import PartRef, check_pair_offline
@@ -42,6 +47,10 @@ class ReviewApp(_Base):
         self.doc = None
         self.pdf_path = None
         self.results = []
+        self.excel_path = None          # 엑셀에서 꺼낸 PDF 를 보고 있으면 그 엑셀
+        self.excel_items = []           # 그 엑셀의 PDF 개체들
+        self._tmpdir = None             # 꺼낸 PDF 를 두는 임시 폴더 (끌 때 지움)
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
         try:                                   # 도면 종류: 인자 > 마지막으로 고른 것 > 하네스
             self.drawing_type = review.drawing_type_key(drawing_type or apppaths.load_settings().get("drawing_type"))
         except ValueError:
@@ -52,7 +61,7 @@ class ReviewApp(_Base):
             self.drop_target_register(DND_FILES)
             self.dnd_bind("<<Drop>>", self._on_drop)
         if pdf_path:
-            self.after(100, lambda: self.open_pdf(pdf_path))
+            self.after(100, lambda: self.open_file(pdf_path))
 
     # =================================================================
     # 화면 구성
@@ -67,7 +76,9 @@ class ReviewApp(_Base):
         type_box.pack(side=tk.LEFT)
         type_box.bind("<<ComboboxSelected>>", self._on_type_change)
         ttk.Separator(bar, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=6)
-        ttk.Button(bar, text="PDF 열기", command=self.ask_open).pack(side=tk.LEFT)
+        ttk.Button(bar, text="PDF·엑셀 열기", command=self.ask_open).pack(side=tk.LEFT)
+        self.other_btn = ttk.Button(bar, text="다른 첨부 PDF", command=self.choose_excel_pdf, state="disabled")
+        self.other_btn.pack(side=tk.LEFT, padx=(4, 0))
         ttk.Button(bar, text="다시 검토", command=self.run_review).pack(side=tk.LEFT, padx=4)
         ttk.Separator(bar, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=6)
         ttk.Button(bar, text="◀", width=3, command=lambda: self.viewer.goto_page(self.viewer.page_index - 1)).pack(side=tk.LEFT)
@@ -91,8 +102,10 @@ class ReviewApp(_Base):
         ]
         for b in self.harness_tools:
             b.pack(side=tk.RIGHT, padx=2)
-        self.file_var = tk.StringVar(value="PDF를 열어주세요" + (" (창에 끌어다 놓아도 됩니다)" if DND_FILES else ""))
-        ttk.Label(bar, textvariable=self.file_var, foreground="#555").pack(side=tk.LEFT, padx=8)
+        self.file_var = tk.StringVar(value="PDF 또는 PDF가 든 엑셀을 열어주세요" + (" (창에 끌어다 놓아도 됩니다)" if DND_FILES else ""))
+        info = ttk.Frame(self, padding=(6, 0, 6, 2))              # 둘째 줄: 지금 열린 파일 (엑셀이면 엑셀 › 시트 › PDF)
+        info.pack(side=tk.TOP, fill=tk.X)
+        ttk.Label(info, textvariable=self.file_var, foreground="#555").pack(side=tk.LEFT)
 
         self.status_var = tk.StringVar()
         ttk.Label(self, textvariable=self.status_var, relief=tk.SUNKEN, anchor="w",
@@ -156,18 +169,68 @@ class ReviewApp(_Base):
     # PDF 열기 / 검토 실행
     # =================================================================
     def ask_open(self):
-        path = filedialog.askopenfilename(title="검토할 도면 PDF",
-                                          filetypes=[("PDF 파일", "*.pdf"), ("모든 파일", "*.*")])
+        path = filedialog.askopenfilename(
+            title="검토할 도면 (PDF 또는 PDF가 든 엑셀)",
+            filetypes=[("도면 PDF·엑셀", "*.pdf *.xlsx *.xlsm *.xlsb *.xls"), ("PDF 파일", "*.pdf"),
+                       ("엑셀 파일", "*.xlsx *.xlsm *.xlsb *.xls"), ("모든 파일", "*.*")])
         if path:
-            self.open_pdf(path)
+            self.open_file(path)
 
     def _on_drop(self, event):
         files = self.tk.splitlist(event.data)
-        pdfs = [f for f in files if f.lower().endswith(".pdf")]
-        if pdfs:
-            self.open_pdf(pdfs[0])
+        ok = [f for f in files if f.lower().endswith(".pdf") or excel_pdf.is_excel(f)]
+        if ok:
+            self.open_file(ok[0])
+        elif files:
+            messagebox.showinfo("열기", "PDF 또는 엑셀(.xlsx/.xlsm/.xlsb/.xls) 파일을 놓아 주세요.")
 
-    def open_pdf(self, path):
+    def open_file(self, path):
+        """PDF 는 바로, 엑셀은 안에 든 PDF 개체를 꺼내서 연다."""
+        if excel_pdf.is_excel(path):
+            self.open_excel(path)
+        else:
+            self.open_pdf(path)
+
+    def open_excel(self, path):
+        self.status_var.set("엑셀에서 PDF 개체를 찾는 중...")
+        self.config(cursor="watch")
+        self.update_idletasks()
+        try:
+            items = excel_pdf.extract_pdfs(path)
+        except Exception as e:                       # noqa: BLE001
+            messagebox.showerror("엑셀 열기 실패", f"엑셀 파일을 읽지 못했습니다.\n{os.path.basename(path)}\n{e}")
+            self.status_var.set("")
+            return
+        finally:
+            self.config(cursor="")
+        if not items:
+            messagebox.showinfo("엑셀 열기", f"{os.path.basename(path)} 안에 PDF 개체가 없습니다.\n"
+                                "(엑셀의 [삽입 → 개체]로 넣은 PDF 만 찾습니다. 그림으로 붙인 도면은 찾지 못합니다.)")
+            self.status_var.set("")
+            return
+        self.excel_path, self.excel_items = path, items
+        self.other_btn.configure(state="normal" if len(items) > 1 else "disabled")
+        if len(items) == 1:
+            self._open_excel_item(0)
+        else:
+            self.choose_excel_pdf()
+
+    def choose_excel_pdf(self):
+        if not self.excel_items:
+            return
+        idx = PdfChooser.ask(self, os.path.basename(self.excel_path), [it.label for it in self.excel_items])
+        if idx is not None:
+            self._open_excel_item(idx)
+
+    def _open_excel_item(self, idx):
+        item = self.excel_items[idx]
+        if not self._tmpdir:
+            self._tmpdir = tempfile.mkdtemp(prefix="HarnessCheck_")
+        path = excel_pdf.save_pdf(item, self._tmpdir)
+        where = f" › {item.sheet}" if item.sheet else ""
+        self.open_pdf(path, display=f"{os.path.basename(self.excel_path)}{where} › {item.name}", from_excel=True)
+
+    def open_pdf(self, path, display=None, from_excel=False):
         try:
             doc = pymupdf.open(path)
             if doc.page_count == 0:
@@ -177,11 +240,23 @@ class ReviewApp(_Base):
             return
         if self.doc:
             self.doc.close()
+        if not from_excel:
+            self.excel_path, self.excel_items = None, []
+            self.other_btn.configure(state="disabled")
         self.doc, self.pdf_path = doc, path
-        self.file_var.set(os.path.basename(path))
+        self.display_name = display or os.path.basename(path)
+        self.file_var.set(self.display_name)
         self._set_title()
         self.viewer.set_document(doc)
         self.after(80, self.run_review)
+
+    def _on_close(self):
+        if self.doc:
+            self.doc.close()
+            self.doc = None
+        if self._tmpdir:
+            shutil.rmtree(self._tmpdir, ignore_errors=True)
+        self.destroy()
 
     def run_review(self):
         if not self.doc:
@@ -281,7 +356,7 @@ class ReviewApp(_Base):
 
     def _set_title(self):
         label = review.DRAWING_TYPES[self.drawing_type]
-        name = f" - {os.path.basename(self.pdf_path)}" if self.pdf_path else ""
+        name = f" - {getattr(self, 'display_name', '') or os.path.basename(self.pdf_path)}" if self.pdf_path else ""
         self.title(f"도면 검토 [{label}]{name}")
 
     # =================================================================
@@ -329,6 +404,44 @@ class ReviewApp(_Base):
 
     def _on_mouse(self, x, y):
         self.status_var.set(f"x = {x:.1f} pt   y = {y:.1f} pt")
+
+
+class PdfChooser(tk.Toplevel):
+    """엑셀 안 PDF 개체가 여럿일 때 하나 고르는 창."""
+
+    def __init__(self, master, title, labels):
+        super().__init__(master)
+        self.title("첨부 PDF 고르기")
+        self.transient(master)
+        self.result = None
+        frm = ttk.Frame(self, padding=8)
+        frm.pack(fill=tk.BOTH, expand=True)
+        ttk.Label(frm, text=f"{title} 안에 PDF 가 {len(labels)}개 있습니다. 검토할 PDF 를 고르세요.").pack(anchor="w")
+        self.lb = tk.Listbox(frm, height=min(12, len(labels)), width=70, activestyle="dotbox")
+        for t in labels:
+            self.lb.insert(tk.END, t)
+        self.lb.pack(fill=tk.BOTH, expand=True, pady=6)
+        self.lb.selection_set(0)
+        self.lb.bind("<Double-Button-1>", lambda _e: self._ok())
+        self.lb.bind("<Return>", lambda _e: self._ok())
+        btns = ttk.Frame(frm)
+        btns.pack(anchor="e")
+        ttk.Button(btns, text="열기", command=self._ok).pack(side=tk.LEFT, padx=4)
+        ttk.Button(btns, text="취소", command=self.destroy).pack(side=tk.LEFT)
+        self.bind("<Escape>", lambda _e: self.destroy())
+        self.lb.focus_set()
+
+    def _ok(self):
+        sel = self.lb.curselection()
+        self.result = sel[0] if sel else None
+        self.destroy()
+
+    @classmethod
+    def ask(cls, master, title, labels):
+        dlg = cls(master, title, labels)
+        dlg.grab_set()
+        master.wait_window(dlg)
+        return dlg.result
 
 
 class DbLookup(tk.Toplevel):
