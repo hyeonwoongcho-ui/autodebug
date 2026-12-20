@@ -275,7 +275,7 @@ def check_part_numbers(ctx: ReviewContext) -> CheckResult:
         elif loose_by_no.get(no):
             text_only.append(raw)
             absent.append(raw)
-            rows.append([raw, desc, "0", "없음 (네모 없이 숫자만 있음)"])
+            rows.append([raw, desc, "0", "없음 (숫자는 있지만 숫자 하나만 든 네모 안이 아님)"])
             row_ovs.append(Overlay(pn, loose_by_no[no][0]["rect"] + (-3, -3, 3, 3), "#e03131", 3,
                                    f"No.{raw} 네모 없음"))
         else:
@@ -292,13 +292,14 @@ def check_part_numbers(ctx: ReviewContext) -> CheckResult:
 
     details = [
         f"도면 영역 (part list 위쪽): {tuple(round(v, 1) for v in region)} pt",
-        f"찾은 번호 네모 {len(boxes)}개: {', '.join(b.text for b in sorted(boxes, key=lambda b: (b.rect.y0, b.rect.x0))) or '없음'}",
+        f"찾은 번호 네모 {len(boxes)}개 (크기와 상관없이 숫자 하나만 든 네모): "
+        f"{', '.join(b.text for b in sorted(boxes, key=lambda b: (b.rect.y0, b.rect.x0))) or '없음'}",
         f"part list 번호 {len(pl_numbers)}개: {', '.join(sorted(pl_numbers, key=lambda s: (len(s), s))) or '없음'}",
     ]
     if missing or text_only:
         details.append(f"도면 네모에 없는 part list 번호: {', '.join(absent)}")
     if text_only:
-        details.append(f"  └ 이 중 네모 없이 숫자 글자로만 있는 번호: {', '.join(text_only)}")
+        details.append(f"  └ 이 중 숫자는 있지만 네모가 없거나, 다른 글자와 같은 칸에 있는 번호: {', '.join(text_only)}")
     if extra:
         details.append(f"part list에 없는 도면 번호: {', '.join(extra)}")
     if blank:

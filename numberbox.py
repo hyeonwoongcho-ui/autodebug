@@ -5,11 +5,12 @@
 
 동작 원리 (숫자 글자를 기준으로 찾음)
   1. 검색 영역 안에서 숫자로 읽히는 글자를 모두 찾는다.
-  2. 각 숫자 글자에서 위/아래/왼쪽/오른쪽으로 가장 가까운 선을 찾는다.
-  3. 그 네 선이 서로 끊김 없이 이어져 닫힌 네모를 이루고,
-     네모 크기가 정해진 범위 안이고, 네모 안에 그 숫자 말고 다른 글자가 없으면 '번호 네모'로 인정한다.
+  2. 각 숫자 글자에서 위/아래/왼쪽/오른쪽으로 그 숫자를 가로지르는 선들을 가까운 순서로 찾는다.
+  3. 그 선들로 만들 수 있는 네모 중 끊김 없이 닫히고, 안에 그 숫자 하나만 들어 있는
+     가장 작은 네모를 '번호 네모'로 인정한다.
+  - 네모 크기·모양(가로세로 비율)은 따지지 않는다. 작은 칸이든 큰 칸이든, 길쭉한 칸이든 숫자 하나만 들어 있으면 인정.
   - 네모가 사각형 하나로 그려졌든, 선 4개로 따로 그려졌든 모두 찾는다.
-  - 'NOTE 1. ...' 처럼 다른 글자와 같이 들어 있는 칸, 너무 큰 칸(표 칸, 테두리)은 제외된다.
+  - 'NOTE 1. ...' 처럼 다른 글자와 같이 들어 있는 칸, 숫자가 둘 이상 든 칸은 제외된다.
 """
 
 from __future__ import annotations
@@ -21,11 +22,9 @@ import pymupdf
 from partlist import LINE_TOL, _coverage, _merge, vector_segments
 
 # ---- 조정 가능한 값 -------------------------------------------------------
-BOX_MIN = 4.0        # 네모 한 변 최소 길이 (pt)
-BOX_MAX_W = 40.0     # 네모 최대 가로 (pt)
-BOX_MAX_H = 30.0     # 네모 최대 세로 (pt)
-BOX_MAX_RATIO = 3.0  # 가로/세로 비율 한도 (정사각형=1)
+BOX_MIN = 2.0        # 네모 한 변 최소 길이 (pt) — 선 겹침을 네모로 잘못 보지 않게
 EDGE_COVER = 0.9     # 네모의 각 변이 이 비율 이상 그려져 있어야 닫힌 네모로 인정
+CANDIDATES = 6       # 방향마다 살펴볼 선 수 (가까운 순). 숫자와 네모 사이에 다른 선이 지나가도 찾도록
 
 _CIRCLED = {chr(0x2460 + i): str(i + 1) for i in range(20)}          # ①~⑳ → 1~20
 _STRIP = "()[]{}<>.,:;'\"#*-_ "
@@ -45,29 +44,35 @@ class NumberBox:
     text_rect: pymupdf.Rect
 
 
-def _nearest(groups, pos, cross, direction, limit):
+def _lines_toward(groups, pos, cross, direction):
     """
-    pos 에서 direction(-1: 작은 쪽, +1: 큰 쪽)으로 limit 이내에 있는 선 중,
-    cross 지점을 지나는 가장 가까운 선의 (위치, 구간 목록).
+    pos 에서 direction(-1: 작은 쪽, +1: 큰 쪽)으로, cross 지점을 지나는 선들을 가까운 순서로
+    최대 CANDIDATES 개 [(위치, 구간 목록), ...]. 거리 제한 없음.
     """
-    best = None
+    found = []
     for p, ivs in groups:
         d = (p - pos) * direction
-        if -LINE_TOL <= d <= limit and any(a - LINE_TOL <= cross <= b + LINE_TOL for a, b in ivs):
-            if best is None or d < best[0]:
-                best = (d, p, ivs)
-    return None if best is None else (best[1], best[2])
+        if d >= -LINE_TOL and any(a - LINE_TOL <= cross <= b + LINE_TOL for a, b in ivs):
+            found.append((d, p, ivs))
+    found.sort(key=lambda t: t[0])
+    return [(p, ivs) for _d, p, ivs in found[:CANDIDATES]]
+
+
+def _closed(top, bot, left, right, r) -> bool:
+    return (_coverage(top[1], r.x0, r.x1) >= EDGE_COVER and _coverage(bot[1], r.x0, r.x1) >= EDGE_COVER
+            and _coverage(left[1], r.y0, r.y1) >= EDGE_COVER and _coverage(right[1], r.y0, r.y1) >= EDGE_COVER)
 
 
 def find_number_boxes(page: pymupdf.Page, region: pymupdf.Rect, segments=None) -> tuple[list[NumberBox], list[dict]]:
     """
-    region 안에서 숫자가 든 네모 칸을 찾는다.
+    region 안에서 숫자 하나만 든 네모 칸을 크기와 상관없이 모두 찾는다.
     반환: (네모 칸 목록, 네모 없이 글자로만 있는 숫자 목록 [{'number','text','rect'}])
     """
     H, V = segments if segments else vector_segments(page)
     Hg, Vg = _merge(H), _merge(V)
-    words = [w for w in page.get_text("words")
-             if pymupdf.Point((w[0] + w[2]) / 2, (w[1] + w[3]) / 2) in region]
+    all_words = page.get_text("words")
+    centers = [((o[0] + o[2]) / 2, (o[1] + o[3]) / 2, o) for o in all_words]
+    words = [w for w in all_words if pymupdf.Point((w[0] + w[2]) / 2, (w[1] + w[3]) / 2) in region]
 
     boxes, loose = [], []
     for w in words:
@@ -76,25 +81,29 @@ def find_number_boxes(page: pymupdf.Page, region: pymupdf.Rect, segments=None) -
             continue
         tr = pymupdf.Rect(w[:4])
         cx, cy = (tr.x0 + tr.x1) / 2, (tr.y0 + tr.y1) / 2
-
-        top = _nearest(Hg, tr.y0, cx, -1, BOX_MAX_H)
-        bot = _nearest(Hg, tr.y1, cx, +1, BOX_MAX_H)
-        left = _nearest(Vg, tr.x0, cy, -1, BOX_MAX_W)
-        right = _nearest(Vg, tr.x1, cy, +1, BOX_MAX_W)
+        tops = _lines_toward(Hg, tr.y0, cx, -1)
+        bots = _lines_toward(Hg, tr.y1, cx, +1)
+        lefts = _lines_toward(Vg, tr.x0, cy, -1)
+        rights = _lines_toward(Vg, tr.x1, cy, +1)
+        combos = []
+        for t in tops:
+            for b in bots:
+                for l in lefts:
+                    for rt in rights:
+                        r = pymupdf.Rect(l[0], t[0], rt[0], b[0])
+                        if r.width >= BOX_MIN and r.height >= BOX_MIN:
+                            combos.append((r.width * r.height, r, t, b, l, rt))
+        combos.sort(key=lambda c: c[0])
         box = None
-        if top and bot and left and right:
-            r = pymupdf.Rect(left[0], top[0], right[0], bot[0])
-            w_, h_ = r.width, r.height
-            closed = (_coverage(top[1], r.x0, r.x1) >= EDGE_COVER and _coverage(bot[1], r.x0, r.x1) >= EDGE_COVER
-                      and _coverage(left[1], r.y0, r.y1) >= EDGE_COVER and _coverage(right[1], r.y0, r.y1) >= EDGE_COVER)
-            size_ok = (BOX_MIN <= w_ <= BOX_MAX_W and BOX_MIN <= h_ <= BOX_MAX_H
-                       and max(w_, h_) / max(min(w_, h_), 0.1) <= BOX_MAX_RATIO)
-            # 네모 안에 이 숫자 말고 다른 글자가 있으면 번호 네모가 아님 (예: 'NOTE 1.')
-            alone = all(
-                o is w or not (r.x0 <= (o[0] + o[2]) / 2 <= r.x1 and r.y0 <= (o[1] + o[3]) / 2 <= r.y1)
-                for o in words)
-            if closed and size_ok and alone:
-                box = r
+        for _area, r, t, b, l, rt in combos:            # 작은 네모부터
+            if not _closed(t, b, l, rt, r):
+                continue
+            # 네모 안에 이 숫자 말고 다른 글자가 있으면 번호 네모가 아님 (예: 'NOTE 1.', '9 10')
+            # → 더 큰 네모는 이 네모를 감싸므로 역시 아님. 여기서 멈춘다.
+            if any(o is not w and r.x0 <= x <= r.x1 and r.y0 <= y <= r.y1 for x, y, o in centers):
+                break
+            box = r
+            break
         if box is not None:
             boxes.append(NumberBox(n, w[4], box, tr))
         else:
