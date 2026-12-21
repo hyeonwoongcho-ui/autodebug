@@ -341,6 +341,9 @@ def drawing_region(page: pymupdf.Page, table) -> pymupdf.Rect:
     return pymupdf.Rect(table.rect.x0, top, table.rect.x1, table.rect.y0 - DRAWING_GAP)
 
 
+LOOSE_SHOW = 20   # 번호 하나당 사유를 글로 보여줄 위치 수 (그림 표시는 전부)
+
+
 def _no_column(header: list[str]) -> int:
     for i, h in enumerate(header):
         if norm_no(h).replace(" ", "") in ("NO", "NO.", "번호", "품번", "ITEM"):
@@ -392,9 +395,11 @@ def check_part_numbers(ctx: ReviewContext) -> CheckResult:
         elif loose_by_no.get(no):
             text_only.append(raw)
             absent.append(raw)
-            rows.append([raw, desc, "0", "없음 (숫자는 있지만 숫자 하나만 든 네모 안이 아님)"])
-            row_ovs.append(Overlay(pn, loose_by_no[no][0]["rect"] + (-3, -3, 3, 3), "#e03131", 3,
-                                   f"No.{raw} 네모 없음"))
+            found = sorted(loose_by_no[no], key=lambda l: (l["rect"].y0, l["rect"].x0))
+            kinds = sorted({l["kind"] for l in found})
+            rows.append([raw, desc, "0", f"없음 (숫자 '{no}' {len(found)}곳 있지만 번호 네모 아님: {', '.join(kinds)})"])
+            for k, l in enumerate(found, 1):
+                row_ovs.append(Overlay(pn, l["rect"] + (-3, -3, 3, 3), "#e03131", 3, f"No.{raw}({k})"))
         else:
             missing.append(raw)
             absent.append(raw)
@@ -417,6 +422,37 @@ def check_part_numbers(ctx: ReviewContext) -> CheckResult:
         details.append(f"도면 네모에 없는 part list 번호: {', '.join(absent)}")
     if text_only:
         details.append(f"  └ 이 중 숫자는 있지만 네모가 없거나, 다른 글자와 같은 칸에 있는 번호: {', '.join(text_only)}")
+    # part list 와 맞지 않는 번호마다 자세한 사유
+    hs = sorted(b.text_rect.height for b in boxes)
+    box_h = hs[len(hs) // 2] if hs else None
+    for raw in absent:
+        no = norm_no(raw)
+        found = loose_by_no.get(no, [])
+        if found:
+            details.append(f"[No.{raw} 사유] 도면 영역에서 숫자 '{no}' 글자를 {len(found)}곳 찾았지만, 모두 번호 네모로 인정되지 않음:")
+            for k, l in enumerate(sorted(found, key=lambda l: (l["rect"].y0, l["rect"].x0)), 1):
+                if k > LOOSE_SHOW:
+                    details.append(f"    … 외 {len(found) - LOOSE_SHOW}곳 (그림에는 모두 표시)")
+                    break
+                details.append(f"    ({k}) [그림의 No.{raw}({k})] '{l['text']}' 위치 {tuple(round(v, 1) for v in l['rect'])} pt — {l['kind']}")
+                for reason in l["reasons"]:
+                    details.append(f"        · {reason}")
+                details.append(f"        · 글자 칸 높이 {l['rect'].height:.1f}pt" + (
+                    f" (찾은 번호 네모 숫자들은 보통 {box_h:.1f}pt)" if box_h else ""))
+        else:
+            details.append(f"[No.{raw} 사유] 도면 영역 안에 숫자 '{no}' 글자가 하나도 없음")
+            outside = [w for w in page.get_text("words")
+                       if norm_no(w[4]) == no
+                       and pymupdf.Point((w[0] + w[2]) / 2, (w[1] + w[3]) / 2) not in region
+                       and pymupdf.Point((w[0] + w[2]) / 2, (w[1] + w[3]) / 2) not in table.rect]
+            if outside:
+                locs = ", ".join(str(tuple(round(v, 1) for v in w[:4])) for w in outside[:LOOSE_SHOW])
+                more = f" 외 {len(outside) - LOOSE_SHOW}곳" if len(outside) > LOOSE_SHOW else ""
+                details.append(f"        · 도면 영역 밖(part list 표 제외)에는 같은 숫자가 {len(outside)}곳 있음: {locs}{more} "
+                               "— 번호 네모가 도면 영역 밖에 있거나, 도면 영역이 잘못 잡혔을 수 있음")
+            else:
+                details.append("        · 페이지 전체(part list 표 제외)에도 이 숫자 글자가 없음 — 번호 네모가 빠졌거나, "
+                               "숫자가 글자가 아닌 선(외곽선)으로 그려졌을 수 있음")
     if extra:
         details.append(f"part list에 없는 도면 번호: {', '.join(extra)}")
     if blank:

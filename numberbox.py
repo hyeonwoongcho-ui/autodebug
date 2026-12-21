@@ -20,7 +20,7 @@ from dataclasses import dataclass
 
 import pymupdf
 
-from partlist import LINE_TOL, _coverage, _merge, vector_segments
+from partlist import LINE_THICKNESS, LINE_TOL, _coverage, _merge, vector_segments
 
 # ---- 조정 가능한 값 -------------------------------------------------------
 BOX_MIN = 2.0        # 네모 한 변 최소 길이 (pt) — 선 겹침을 네모로 잘못 보지 않게
@@ -66,16 +66,139 @@ def _closed(top, bot, left, right, r) -> bool:
             and _coverage(left[1], r.y0, r.y1) >= EDGE_COVER and _coverage(right[1], r.y0, r.y1) >= EDGE_COVER)
 
 
+SIDE_NAMES = ("위", "아래", "왼쪽", "오른쪽")          # 네모 변 이름
+SIDE_DIRS = ("위쪽", "아래쪽", "왼쪽", "오른쪽")        # 숫자에서 본 방향
+
+
+def _r(r) -> str:
+    return "(" + ", ".join(f"{v:.1f}" for v in r) + ")"
+
+
+def _side_cover(t, b, l, rt, r):
+    return (_coverage(t[1], r.x0, r.x1), _coverage(b[1], r.x0, r.x1),
+            _coverage(l[1], r.y0, r.y1), _coverage(rt[1], r.y0, r.y1))
+
+
+def _gaps(ivs, a, b):
+    """구간 [a, b] 중 선이 없는 부분 목록."""
+    out, cur = [], a
+    for x, y in sorted(ivs):
+        if y <= cur or x >= b:
+            continue
+        if x > cur + LINE_TOL:
+            out.append((cur, min(x, b)))
+        cur = max(cur, y)
+    if cur < b - LINE_TOL:
+        out.append((cur, b))
+    return out
+
+
+def _shapes_near(page):
+    """숫자 주변에 있을 수 있는 '네모로 읽지 못하는 모양': 곡선 도형, 테두리 없는 채운 도형, 그림."""
+    curves, fills = [], []
+    for d in page.get_drawings():
+        r = pymupdf.Rect(d["rect"])
+        typ = d.get("type") or ""
+        ops = {it[0] for it in d["items"]}
+        if "c" in ops:
+            curves.append(r)
+        if "s" not in typ and "f" in typ and r.width > LINE_THICKNESS and r.height > LINE_THICKNESS:
+            fills.append(r)
+    images = []
+    try:
+        images = [pymupdf.Rect(i["bbox"]) for i in page.get_image_info()]
+    except Exception:
+        pass
+    return curves, fills, images
+
+
+def _neighbors(w, tr, all_words):
+    """같은 줄에서 숫자 바로 옆에 붙은 글자 (치수·핀 번호·노트 번호인지 짐작용)."""
+    out = []
+    for o in all_words:
+        if o is w:
+            continue
+        orc = pymupdf.Rect(o[:4])
+        overlap = min(orc.y1, tr.y1) - max(orc.y0, tr.y0)
+        gap = max(orc.x0 - tr.x1, tr.x0 - orc.x1, 0)
+        if overlap > 0.5 * min(orc.height, tr.height) and gap <= 2 * tr.height:
+            out.append((orc.x0, o[4]))
+    return [t for _x, t in sorted(out)]
+
+
+def _diagnose(w, tr, cx, cy, dirs, combos, other_box, shapes, all_words):
+    """네모로 인정되지 않은 숫자 하나의 자세한 사유 → (종류, 사유 문장 목록)"""
+    reasons = []
+    if other_box is not None:
+        r, others = other_box
+        shown = ", ".join(f"'{t}'" for t in others[:6]) + (f" 외 {len(others) - 6}개" if len(others) > 6 else "")
+        reasons.append(f"숫자를 둘러싼 가장 작은 닫힌 네모 {_r(r)} 안에 다른 글자 {len(others)}개({shown})가 같이 있어서, "
+                       "숫자 하나만 든 번호 네모가 아님")
+        kind = "다른 글자와 같은 네모"
+    else:
+        kind = "닫힌 네모 없음"
+        empty = [SIDE_DIRS[i] for i, d in enumerate(dirs) if not d]
+        best = None
+        if empty:
+            reasons.append(f"숫자에서 {'·'.join(empty)}으로 숫자를 지나는 선이 하나도 없음 → 네모로 닫히지 않음")
+        else:
+            # 가장 닫힌 것에 가까운 후보: 90% 넘게 그려진 변이 많은 것 → 덜 그려진 변의 비율이 큰 것 → 작은 것
+            def closeness(c):
+                cov = _side_cover(*c[2:], c[1])
+                return (sum(v >= EDGE_COVER for v in cov), min(cov), -c[0])
+            best = max(combos, key=closeness, default=None)
+            if best is None:
+                reasons.append("네 방향 선은 있지만 그 선들로 크기 있는 네모를 만들 수 없음")
+            else:
+                _a, r, t, b, l, rt = best
+                cov = _side_cover(t, b, l, rt, r)
+                parts = ", ".join(f"{n} 변 {c * 100:.0f}%" for n, c in zip(SIDE_NAMES, cov))
+                spans = ((t[1], r.x0, r.x1, "x"), (b[1], r.x0, r.x1, "x"), (l[1], r.y0, r.y1, "y"), (rt[1], r.y0, r.y1, "y"))
+                weak = []
+                for n, c, (ivs, a, z, ax) in zip(SIDE_NAMES, cov, spans):
+                    if c < EDGE_COVER:
+                        g = ", ".join(f"{ax} {p:.1f}~{q:.1f}" for p, q in _gaps(ivs, a, z)[:4])
+                        weak.append(f"{n} 변 {c * 100:.0f}%" + (f"({g} 비어 있음)" if g else ""))
+                reasons.append(f"가장 가까운 후보 네모 {_r(r)}: 변이 그려진 비율 {parts} → "
+                               f"{', '.join(weak)}만 그려져 끊겨 있음 (각 변 {EDGE_COVER * 100:.0f}% 이상이어야 닫힌 네모)")
+        many = [SIDE_DIRS[i] for i, d in enumerate(dirs) if len(d) >= CANDIDATES]
+        nearly = best is not None and closeness(best)[0] >= 3 if not empty else False
+        if many and not empty and not nearly:
+            reasons.append(f"{'·'.join(many)}에 숫자를 지나는 선이 {CANDIDATES}개 이상 있어서 가까운 {CANDIDATES}개까지만 살펴봄 "
+                           "(전선·빗금 등이 많으면 그 너머의 네모는 보지 못함)")
+    curves, fills, images = shapes
+    big = 20 * max(tr.height, 1.0)
+
+    def around(rs):
+        return [r for r in rs if r.contains(pymupdf.Point(cx, cy)) and r.width <= big and r.height <= big]
+
+    if around(curves):
+        reasons.append(f"숫자를 곡선 도형 {_r(around(curves)[0])}이 둘러싸고 있음 — 동그라미·둥근 모서리는 네모 선으로 읽지 않음")
+    if around(fills):
+        reasons.append(f"숫자가 테두리 없이 채운 도형 {_r(around(fills)[0])} 위에 있음 — 채운 면은 네모 선으로 읽지 않음")
+    if [r for r in images if r.contains(pymupdf.Point(cx, cy))]:
+        reasons.append("숫자가 그림(이미지) 위에 있음 — 그림 속에 그려진 네모 선은 읽지 못함")
+    nb = _neighbors(w, tr, all_words)
+    if nb:
+        shown = ", ".join(f"'{t}'" for t in nb[:6]) + (f" 외 {len(nb) - 6}개" if len(nb) > 6 else "")
+        reasons.append(f"같은 줄 바로 옆 글자: {shown} — 치수·핀 번호·노트 번호 등 번호 네모가 아닌 숫자일 수 있음")
+    else:
+        reasons.append("같은 줄 바로 옆에 다른 글자 없음")
+    return kind, reasons
+
+
 def find_number_boxes(page: pymupdf.Page, region: pymupdf.Rect, segments=None) -> tuple[list[NumberBox], list[dict]]:
     """
     region 안에서 숫자 하나만 든 네모 칸을 크기와 상관없이 모두 찾는다.
-    반환: (네모 칸 목록, 네모 없이 글자로만 있는 숫자 목록 [{'number','text','rect'}])
+    반환: (네모 칸 목록, 번호 네모로 인정되지 않은 숫자 목록
+           [{'number','text','rect','kind','reasons'}])  — reasons 는 왜 인정되지 않았는지 자세한 사유
     """
     H, V = segments if segments else vector_segments(page)
     Hg, Vg = _merge(H), _merge(V)
     all_words = page.get_text("words")
     centers = [((o[0] + o[2]) / 2, (o[1] + o[3]) / 2, o) for o in all_words]
     words = [w for w in all_words if pymupdf.Point((w[0] + w[2]) / 2, (w[1] + w[3]) / 2) in region]
+    shapes = None
 
     boxes, loose = [], []
     for w in words:
@@ -100,18 +223,24 @@ def find_number_boxes(page: pymupdf.Page, region: pymupdf.Rect, segments=None) -
                         if r.width >= BOX_MIN and r.height >= BOX_MIN:
                             combos.append((r.width * r.height, r, t, b, l, rt))
         combos.sort(key=lambda c: c[0])
-        box = None
+        box, other_box = None, None
         for _area, r, t, b, l, rt in combos:            # 작은 네모부터
             if not _closed(t, b, l, rt, r):
                 continue
             # 네모 안에 이 숫자 말고 다른 글자가 있으면 번호 네모가 아님 (예: 'NOTE 1.', '9 10')
             # → 더 큰 네모는 이 네모를 감싸므로 역시 아님. 여기서 멈춘다.
-            if any(o is not w and r.x0 <= x <= r.x1 and r.y0 <= y <= r.y1 for x, y, o in centers):
+            others = [o[4] for x, y, o in centers if o is not w and r.x0 <= x <= r.x1 and r.y0 <= y <= r.y1]
+            if others:
+                other_box = (r, others)
                 break
             box = r
             break
         if box is not None:
             boxes.append(NumberBox(n, w[4], box, tr))
         else:
-            loose.append({"number": n, "text": w[4], "rect": tr})
+            if shapes is None:
+                shapes = _shapes_near(page)
+            kind, reasons = _diagnose(w, tr, cx, cy, (tops, bots, lefts, rights), combos, other_box,
+                                      shapes, all_words)
+            loose.append({"number": n, "text": w[4], "rect": tr, "kind": kind, "reasons": reasons})
     return boxes, loose
