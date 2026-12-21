@@ -94,6 +94,9 @@ class ReviewApp(_Base):
         self.ref_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(bar, text="기준 영역 표시", variable=self.ref_var,
                         command=self._toggle_refs).pack(side=tk.LEFT, padx=8)
+        self.lines_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(bar, text="읽은 선 보기", variable=self.lines_var,
+                        command=self._toggle_lines).pack(side=tk.LEFT)
         # 하네스 도면 전용 도구 (다른 도면 종류에서는 꺼 둠)
         self.harness_tools = [
             ttk.Button(bar, text="DB 엑셀 열기", command=self.open_db_excel),
@@ -107,9 +110,13 @@ class ReviewApp(_Base):
         info.pack(side=tk.TOP, fill=tk.X)
         ttk.Label(info, textvariable=self.file_var, foreground="#555").pack(side=tk.LEFT)
 
+        self.lines_info = tk.StringVar()
+        self.lines_label = ttk.Label(self, textvariable=self.lines_info, anchor="w", foreground="#1c7ed6",
+                                     wraplength=1400, justify="left")
         self.status_var = tk.StringVar()
-        ttk.Label(self, textvariable=self.status_var, relief=tk.SUNKEN, anchor="w",
-                  padding=(6, 2)).pack(side=tk.BOTTOM, fill=tk.X)
+        self.status_label = ttk.Label(self, textvariable=self.status_var, relief=tk.SUNKEN, anchor="w",
+                                      padding=(6, 2))
+        self.status_label.pack(side=tk.BOTTOM, fill=tk.X)
 
         main = ttk.PanedWindow(self, orient=tk.HORIZONTAL)
         main.pack(fill=tk.BOTH, expand=True)
@@ -398,9 +405,34 @@ class ReviewApp(_Base):
         self.viewer.show_references = self.ref_var.get()
         self.viewer.draw_overlays()
 
+    def _toggle_lines(self):
+        """확인용: 프로그램이 PDF 에서 읽은 선을 색으로 표시 (눈에 보이는 선과 비교)."""
+        if not self.lines_var.get() or not self.viewer.doc:
+            self.viewer.read_lines = None
+            self.lines_info.set("")
+            self.lines_label.pack_forget()
+            self.viewer.draw_overlays()
+            return
+        import linedebug
+        idx = self.viewer.page_index
+        if not (self.viewer.read_lines and self.viewer.read_lines[0] == idx):
+            self.config(cursor="watch"); self.update_idletasks()
+            try:
+                self.viewer.read_lines = (idx, linedebug.read_lines(self.viewer.page))
+            finally:
+                self.config(cursor="")
+        rl = self.viewer.read_lines[1]
+        self.lines_info.set(f"[읽은 선 보기] {linedebug.summary(rl)}\n{linedebug.LEGEND}")
+        if not self.lines_label.winfo_ismapped():
+            self.lines_label.pack(side=tk.BOTTOM, fill=tk.X, before=self.status_label)
+        self.viewer.draw_overlays()
+
     def _on_page_change(self, idx, count, zoom):
         self.page_var.set(f"{idx + 1} / {count}")
         self.zoom_var.set(f"{zoom * 100:.0f}%")
+        if getattr(self, "lines_var", None) is not None and self.lines_var.get() and \
+                not (self.viewer.read_lines and self.viewer.read_lines[0] == idx):
+            self.after_idle(self._toggle_lines)
 
     def _on_mouse(self, x, y):
         self.status_var.set(f"x = {x:.1f} pt   y = {y:.1f} pt")

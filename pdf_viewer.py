@@ -24,6 +24,7 @@ class PdfViewer(ttk.Frame):
         self.references = []      # 기준 영역 (점선)
         self.highlights = []      # 선택한 항목 강조
         self.show_references = True
+        self.read_lines = None    # 확인용: 프로그램이 읽은 선 (page_index, linedebug.ReadLines)
         self.on_page_change = on_page_change
         self.on_mouse = on_mouse
 
@@ -51,6 +52,7 @@ class PdfViewer(ttk.Frame):
 
     # ---------------- 문서 / 페이지 ----------------
     def set_document(self, doc):
+        self.read_lines = None
         self.doc = doc
         self.page_index = 0
         self.overlays, self.references, self.highlights = [], [], []
@@ -129,6 +131,8 @@ class PdfViewer(ttk.Frame):
             layers.append((self.references, dict(dash=(4, 3)), None))
         layers.append((self.overlays, {}, None))
         layers.append((self.highlights, {}, HILITE_COLOR))
+        if self.read_lines and self.read_lines[0] == self.page_index:
+            self._draw_read_lines(self.read_lines[1])
         for items, extra, force_color in layers:
             for o in items:
                 if o.page != self.page_index:
@@ -142,6 +146,21 @@ class PdfViewer(ttk.Frame):
                     c.create_rectangle(x0, y0, x1, y1, outline=color, width=w, tags="ov", **extra)
                 if o.label:
                     c.create_text(x0 + 2, y0 - 2, text=o.label, anchor="sw", fill=color, font=font, tags="ov")
+
+    def _draw_read_lines(self, rl):
+        """프로그램이 읽은 선을 종류별 색으로 (linedebug 참고)."""
+        from linedebug import COLORS
+        c, z, m = self.canvas, self.zoom, self.page.rotation_matrix
+        for kind, rect in rl.rects:
+            x0, y0, x1, y1 = self.to_canvas(rect)
+            c.create_rectangle(x0, y0, x1, y1, outline=COLORS[kind], width=2,
+                               dash=(4, 3) if kind == "image" else None, tags="ov")
+        for kind, pts in rl.lines:
+            xy = []
+            for p in pts:
+                q = p * m
+                xy += [q.x * z, q.y * z]
+            c.create_line(*xy, fill=COLORS[kind], width=2, tags="ov")
 
     def scroll_to(self, rect):
         x0, y0, x1, y1 = self.to_canvas(rect)
