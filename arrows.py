@@ -323,7 +323,6 @@ def find_arrow_numbers(page: pymupdf.Page, region: pymupdf.Rect, want=None):
             digits.append((w, n, pymupdf.Rect(w[:4])))
     # 숫자를 둘러싼 네모(옛 번호 네모)·작은 동그라미 → 지시선이 그 테두리에 붙어 있어도 연결로 본다
     boxes, _ = find_number_boxes(page, page.rect)
-    box_rects = [pymupdf.Rect(b.rect) for b in boxes]
     box_of = {(round(b.text_rect.x0, 2), round(b.text_rect.y0, 2)): b.rect for b in boxes}
 
     def attach_rect(w, tr):
@@ -368,16 +367,12 @@ def find_arrow_numbers(page: pymupdf.Page, region: pymupdf.Rect, want=None):
         if (want is not None and n not in want) or n in hit_numbers:
             loose.append({"number": n, "text": w[4], "rect": tr, "kind": "", "reasons": []})
             continue
-        kind, reasons = _diagnose(w, n, tr, att, lim, arrows, owner, info, grid, all_words, box_rects)
+        kind, reasons = _diagnose(w, n, tr, att, lim, arrows, owner, info, grid, all_words)
         loose.append({"number": n, "text": w[4], "rect": tr, "kind": kind, "reasons": reasons})
     return hits, loose, arrows
 
 
-def _on_edge(p, r):
-    return _dist(p, r) <= JOIN_TOL and _dist(p, r + (JOIN_TOL, JOIN_TOL, -JOIN_TOL, -JOIN_TOL)) > 0
-
-
-def _diagnose(w, n, tr, att, lim, arrows, owner, info, grid, all_words, box_rects=()):
+def _diagnose(w, n, tr, att, lim, arrows, owner, info, grid, all_words):
     reasons = []
     where = "숫자를 둘러싼 네모·동그라미" if att != tr else "숫자 글자"
     if not arrows:
@@ -404,29 +399,19 @@ def _diagnose(w, n, tr, att, lim, arrows, owner, info, grid, all_words, box_rect
                 reasons.append(f"그 지시선은 {a.tail_reason}에서 끝남")
     # 숫자에 닿아 있지만 화살촉이 없는 선
     touching, seen = [], set()
-    edges_of = [r for r in list(box_rects) + [att] if r.intersects(att + (-lim, -lim, lim, lim))]
-    box_edge_ids = set()
     for kx in range(math.floor((att.x0 - lim) / 4) - 1, math.ceil((att.x1 + lim) / 4) + 2):
         for ky in range(math.floor((att.y0 - lim) / 4) - 1, math.ceil((att.y1 + lim) / 4) + 2):
             for s in grid.get((kx, ky), []):
                 if id(s) in seen:
                     continue
-                if any(_on_edge(s.a, r) and _on_edge(s.b, r) for r in edges_of):
-                    continue                                  # 번호 네모 자기 테두리
                 for p in (s.a, s.b):
                     if _dist(p, att) <= lim and s.length > lim:
                         touching.append((s, p)); seen.add(id(s))
                         break
     tips = [a.tip for a in arrows]
     plain = []
-    m = lim + HEAD_MAX
-    for kx in range(math.floor((att.x0 - m) / 4) - 1, math.ceil((att.x1 + m) / 4) + 2):
-        for ky in range(math.floor((att.y0 - m) / 4) - 1, math.ceil((att.y1 + m) / 4) + 2):
-            for s in grid.get((kx, ky), []):
-                if any(_on_edge(s.a, r) and _on_edge(s.b, r) for r in edges_of):
-                    box_edge_ids.add(id(s))
     for s, p in touching:
-        path, _why = _follow(grid, s, p, box_edge_ids)
+        path, _why = _follow(grid, s, p, set())
         far = path[-1]
         if any(abs(far - t) <= HEAD_MAX for t in tips):
             continue
@@ -435,11 +420,11 @@ def _diagnose(w, n, tr, att, lim, arrows, owner, info, grid, all_words, box_rect
         plain.append((p, far, sum(abs(path[i + 1] - path[i]) for i in range(len(path) - 1))))
     if plain:
         p, far, ln = plain[0]
+        more = f" 외 {len(plain) - 1}개" if len(plain) > 1 else ""
         if kind in ("화살표 끝이 멀리 있음", "화살표 없음"):
             kind = "화살촉 없는 선만 닿음"
-        reasons.insert(0 if kind == "화살촉 없는 선만 닿음" else len(reasons),
-                       f"{where}에 닿았지만 반대쪽 끝에 화살촉이 없는 선이 {len(plain)}개 있음 "
-                       f"(예: {_p(p)}→{_p(far)}, 길이 {ln:.1f}pt) — 화살촉 없는 지시선이거나 전선·치수선·네모 테두리일 수 있음")
+        reasons.insert(0 if kind == "화살촉 없는 선만 닿음" else len(reasons), f"{where}에 닿은 선 {_p(p)}→{_p(far)} (길이 {ln:.1f}pt){more}이 있지만 반대쪽 끝에 화살촉이 없음 "
+                       "— 화살촉 없는 지시선이거나 전선·치수선일 수 있음")
     if att != tr:
         reasons.append(f"숫자를 둘러싼 네모·동그라미 {_r(att)}에서 거리를 잼")
     nb = _neighbors(w, tr, all_words)
