@@ -49,6 +49,7 @@ from coordio import load_coordinates
 from assembly import PartRef, adjacent_pairs, check_pair, groups_from_pairs, union_rect
 from numberbox import find_number_boxes, norm_no
 from partlist import PartListNotFound, find_part_list, save_debug_image
+from regions import RegionNotFound, box_above
 
 # 기준 좌표 (coordinates.py — 좌표 수집기로 다시 찍으면 다음 검토부터 반영)
 COORDINATES: dict = {}
@@ -211,6 +212,53 @@ def check_part_list(ctx: ReviewContext) -> CheckResult:
 
     return CheckResult(status, summary, details=details, overlays=overlays,
                        table=TableData(table.header, rows, row_overlays), data=table)
+
+
+# ---------------------------------------------------------------------
+# 1-2. 도면 영역 찾기: designation 표, circuit diagram 네모
+# ---------------------------------------------------------------------
+REGIONS = "도면 영역 찾기"
+DESIGNATION_KEY = "designation"    # coordinates.py 에 저장한 이름 (designation 표의 제목 줄)
+
+
+@check(REGIONS)
+def check_regions(ctx: ReviewContext) -> CheckResult:
+    """
+    designation  : part list 와 같은 방식 — coordinates.py 'designation'(제목 줄)부터 위로 표 스캔
+    circuit diagram: designation 표 윗변 가운데에서 곧장 위로 올라가 처음 만나는 가로선이 밑변인 닫힌 네모
+    """
+    if DESIGNATION_KEY not in COORDINATES:
+        return CheckResult("warn", "coordinates.py 에 'designation' 영역이 없어 도면 영역을 찾지 못했습니다.",
+                           details=["좌표 수집기로 designation 표의 제목 줄을 'designation' 이름으로 찍어 주세요."])
+    page, header = ctx.region(DESIGNATION_KEY)
+    pn = page.number
+    out = {"designation": None, "circuit_diagram": None}
+    overlays, details = [], []
+    try:
+        des = find_part_list(page, header, what="designation")
+    except PartListNotFound as e:
+        return CheckResult("warn", "designation 표를 찾지 못했습니다.", details=str(e).splitlines(),
+                           overlays=[Overlay(pn, header, "#e03131", 2, "designation 기준 위치")], data=out)
+    out["designation"] = des
+    overlays.append(Overlay(pn, des.rect, "#7048e8", 2, f"designation ({des.row_count}행)"))
+    details.append(f"designation 표: {tuple(round(v, 1) for v in des.rect)} pt, 행 {des.row_count}개, "
+                   f"찾은 방식 {'PDF 선(벡터)' if des.method == 'vector' else '이미지 픽셀(raster)'}")
+    details.append(f"  열: {des.header}")
+
+    start = pymupdf.Point((des.rect.x0 + des.rect.x1) / 2, des.rect.y0)
+    try:
+        box = box_above(page, start)
+    except RegionNotFound as e:
+        details.append(f"circuit diagram: {e}")
+        overlays.append(Overlay(pn, pymupdf.Rect(start.x - 3, 0, start.x + 3, start.y), "#e03131", 1, "위로 찾은 길"))
+        return CheckResult("warn", "designation 표는 찾았지만 circuit diagram 영역은 찾지 못했습니다.",
+                           details=details, overlays=overlays, data=out)
+    out["circuit_diagram"] = box.rect
+    overlays.append(Overlay(pn, box.rect, "#1098ad", 2, "circuit diagram"))
+    details.append(f"circuit diagram: {tuple(round(v, 1) for v in box.rect)} pt "
+                   f"(designation 윗변 가운데 x={start.x:.1f} 에서 위로 올라가 y={box.hit_y:.1f} 선을 만남)")
+    return CheckResult("ok", "designation 표와 circuit diagram 영역을 찾았습니다.",
+                       details=details, overlays=overlays, data=out)
 
 
 # ---------------------------------------------------------------------

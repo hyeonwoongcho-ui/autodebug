@@ -216,9 +216,10 @@ def _cell_texts(page, row_ys, col_xs):
             for row in grid]
 
 
-def find_part_list(page: pymupdf.Page, header_rect, *, allow_raster=True) -> PartListTable:
+def find_part_list(page: pymupdf.Page, header_rect, *, allow_raster=True, what: str = "Part list") -> PartListTable:
     """
-    header_rect : coordinates.py 의 'part list' rect (제목 줄)
+    header_rect : coordinates.py 의 'part list' rect (제목 줄). designation 처럼 같은 모양의 표에도 쓴다.
+    what        : 오류 문구에 쓸 표 이름
     반환        : PartListTable  (못 찾으면 PartListNotFound 예외)
     """
     header = pymupdf.Rect(header_rect)
@@ -249,7 +250,7 @@ def find_part_list(page: pymupdf.Page, header_rect, *, allow_raster=True) -> Par
             col_xs=col_xs, row_ys=row_ys, header=head, rows=rows, row_rects=row_rects,
             method=name,
         )
-    raise PartListNotFound("Part list 표를 찾지 못했습니다.\n  " + "\n  ".join(errors))
+    raise PartListNotFound(f"{what} 표를 찾지 못했습니다.\n  " + "\n  ".join(errors))
 
 
 # =====================================================================

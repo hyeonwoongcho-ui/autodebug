@@ -90,6 +90,7 @@ python review.py 도면폴더            # 폴더 안 PDF 전부
 | `harness_check.py` | 하나로 묶은 실행 진입점 (화면 / 좌표 수집기 / review / db) |
 | `apppaths.py` | 파일 위치 (소스 실행·exe 실행 공통, exe 옆 사용자 파일) |
 | `coordio.py` | coordinates.py 읽기/쓰기 |
+| `regions.py` | 도면 영역 찾기: designation 표 위로 올라가 처음 만나는 선이 밑변인 네모 = circuit diagram |
 | `excel_pdf.py` | 엑셀 안 '개체 삽입' PDF 꺼내기 (`python excel_pdf.py 파일.xlsx [저장폴더]`) |
 | `tests/` | 시험용 엑셀 만들기(`make_test_excels.py`)와 시험 파일 |
 | `HarnessCheck.spec`, `build_exe.bat`, `.github/workflows/build-windows.yml` | 윈도우 exe 만들기 (자동 빌드 → Releases latest) |
