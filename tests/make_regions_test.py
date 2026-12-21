@@ -1,6 +1,9 @@
-"""시험용: designation 표 + circuit diagram 네모가 있는 도면 (python tests/make_regions_test.py tests/data/sample.pdf tests/data/regions.pdf)"""
+"""시험용: designation 표 + circuit diagram 네모가 있는 도면
+  python tests/make_regions_test.py tests/data/sample.pdf tests/data/regions.pdf
+  python tests/make_regions_test.py tests/data/sample.pdf tests/data/regions_short.pdf 330   (designation 표 오른쪽 끝을 기준 좌표보다 짧게)"""
 import pymupdf, sys
 src = sys.argv[1]; out = sys.argv[2]
+right = float(sys.argv[3]) if len(sys.argv) > 3 else 405.59                # designation 표 오른쪽 끝 (기준 좌표 x1 = 405.59)
 doc = pymupdf.open(src); p = doc[0]
 p.draw_rect(pymupdf.Rect(25, 20.15, 808.21, 575), width=1.0)               # 도면 경계선 (오른쪽 변 = part list 오른쪽 끝)
 p.draw_rect(pymupdf.Rect(10, 8, 832, 587), width=0.5)                      # 바깥 여백 테두리
@@ -12,7 +15,7 @@ for y in (120, 180, 240): p.draw_line((60, y), (300, y), width=0.5)        # 안
 p.draw_line((150, 380), (150, 460), width=0.5)                             # 밑변에 닿는 전선(세로)
 p.draw_line((60, 300), (290, 300), width=0.5)
 # designation 표: 제목 줄 y 497.44~506.69, 위로 2행
-xs = [34.26, 80, 200, 300, 405.59]; ys = [506.69, 497.44, 488.19, 478.94]
+xs = [34.26, 80, 200, 300 if right > 320 else right - 30, right]; ys = [506.69, 497.44, 488.19, 478.94]
 for x in xs: p.draw_line((x, ys[-1]), (x, ys[0]), width=0.5)
 for y in ys: p.draw_line((xs[0], y), (xs[-1], y), width=0.5)
 for i, t in enumerate(["NO.", "DESIGNATION", "FROM", "TO"]): p.insert_text((xs[i] + 2, ys[0] - 2.2), t, fontsize=5.5)

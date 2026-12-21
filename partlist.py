@@ -9,6 +9,7 @@ coordinates.py 에 저장한 'part list' 영역(= 표의 제목 줄: No., Type, 
      - CAD에서 뽑은 PDF는 대부분 선이 벡터로 들어 있다.
      - 스캔 도면처럼 선이 이미지뿐이면, 페이지를 그림으로 렌더링해서 검은 픽셀 줄로 선을 찾는다(raster 방식).
   2. 제목 줄을 감싸는 세로선으로 표의 왼쪽/오른쪽 끝(x)과 열 구분선을 정한다.
+     실제 표가 coordinates.py 기준 영역보다 짧아도(오른쪽 끝이 기준 안쪽) 그 세로선을 끝으로 잡는다.
   3. 제목 줄 윗변에서 출발해, 바로 위의 '표 폭 전체를 가로지르는 가로선'으로 한 칸씩 올라간다.
      두 가로선 사이를 표의 왼쪽·오른쪽 세로 테두리가 이어주고 있으면 같은 표의 한 행으로 인정한다.
   4. 테두리가 끊기거나 위에 가로선이 더 없으면, 거기가 표의 맨 위다.
@@ -29,6 +30,7 @@ LINE_TOL = 1.5          # 같은 선으로 볼 위치 오차 (pt)
 LINE_THICKNESS = 2.0    # 이보다 얇은 채움 사각형은 '선'으로 본다 (pt)
 H_COVERAGE = 0.9        # 표 폭의 이 비율 이상을 가로질러야 행 구분선으로 인정
 HEADER_MARGIN = 15.0    # 표시한 제목 줄 영역보다 이만큼 넓게 테두리를 찾는다 (pt)
+HEADER_MIN_WIDTH = 0.3  # 실제 표가 기준 영역보다 짧을 수 있음: 제목 줄 선이 기준 폭의 왼쪽 이 비율만 덮어도 후보로 본다
 MAX_ROW_HEIGHT = 60.0   # 한 행 높이가 이보다 크면 표가 끝난 것으로 본다 (pt)
 RASTER_ZOOM = 4.0       # raster 방식 렌더링 배율 (4 = 288 dpi)
 RASTER_MIN_LEN = 12.0   # raster 방식에서 이보다 짧은 검은 줄은 선으로 보지 않음 (pt)
@@ -162,8 +164,12 @@ def _detect(H, V, header: pymupdf.Rect):
     def wide_lines(x0, x1):
         return [y for y, ivs in Hg if _coverage(ivs, x0, x1) >= H_COVERAGE]
 
+    # 실제 표의 오른쪽 끝은 기준 영역 안쪽에 있을 수 있으므로(기준보다 짧은 표),
+    # 기준 폭 전체가 아니라 왼쪽 HEADER_MIN_WIDTH 만큼만 덮어도 제목 줄 선 후보로 본다.
+    # 실제 오른쪽 끝은 아래 (2)에서 제목 줄을 잇는 세로선으로 정한다.
     win = header.height + HEADER_MARGIN
-    near = [y for y in wide_lines(header.x0, header.x1) if header.y0 - win <= y <= header.y1 + win]
+    left_part = header.x0 + header.width * HEADER_MIN_WIDTH
+    near = [y for y in wide_lines(header.x0, left_part) if header.y0 - win <= y <= header.y1 + win]
     tops = [y for y in near if y <= hc]
     bots = [y for y in near if y >= hc]
     if not tops or not bots:
@@ -183,6 +189,8 @@ def _detect(H, V, header: pymupdf.Rect):
     if len(xs) < 2:
         raise PartListNotFound("제목 줄 좌우 세로 테두리를 찾지 못했습니다.")
     tx0, tx1 = xs[0], xs[-1]
+    if not all(_coverage(dict(Hg)[y], tx0, tx1) >= H_COVERAGE for y in (h_top, h_bot)):
+        raise PartListNotFound("제목 줄 위/아래 가로선이 표 폭을 덮지 않습니다.")
     v_by_x = dict(Vg)
 
     def border_spans(x, a, b):
