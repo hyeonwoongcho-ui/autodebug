@@ -2,7 +2,10 @@
 import pymupdf, sys
 src = sys.argv[1]; out = sys.argv[2]
 doc = pymupdf.open(src); p = doc[0]
-p.draw_rect(pymupdf.Rect(20, 15, 822, 585), width=1.0)                    # 도면 테두리
+p.draw_rect(pymupdf.Rect(25, 20.15, 808.21, 575), width=1.0)               # 도면 경계선 (오른쪽 변 = part list 오른쪽 끝)
+p.draw_rect(pymupdf.Rect(10, 8, 832, 587), width=0.5)                      # 바깥 여백 테두리
+r1 = pymupdf.Rect(421.5, 300, 429.5, 309); p.draw_rect(r1, width=0.5)      # part list 왼쪽 끝보다 왼쪽에 있는 번호 네모 (예전엔 못 찾음)
+p.insert_text((423.5, 307.5), "1", fontsize=6)
 cd = pymupdf.Rect(38.9, 25.7, 419.7, 460.0); p.draw_rect(cd, width=0.8)  # circuit diagram 네모
 p.insert_text((45, 40), "CIRCUIT DIAGRAM", fontsize=8)
 for y in (120, 180, 240): p.draw_line((60, y), (300, y), width=0.5)        # 안쪽 전선(가로)

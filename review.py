@@ -48,7 +48,7 @@ import partsdb
 from coordio import load_coordinates
 from assembly import PartRef, adjacent_pairs, check_pair, groups_from_pairs, union_rect
 from numberbox import find_number_boxes, norm_no
-from partlist import PartListNotFound, find_part_list, save_debug_image
+from partlist import PartListNotFound, _coverage, _merge, find_part_list, save_debug_image, vector_segments
 from regions import RegionNotFound, box_above
 
 # 기준 좌표 (coordinates.py — 좌표 수집기로 다시 찍으면 다음 검토부터 반영)
@@ -219,26 +219,36 @@ def check_part_list(ctx: ReviewContext) -> CheckResult:
 # ---------------------------------------------------------------------
 REGIONS = "도면 영역 찾기"
 DESIGNATION_KEY = "designation"    # coordinates.py 에 저장한 이름 (designation 표의 제목 줄)
+BORDER_KEY = "도면 경계선"          # coordinates.py 에 저장한 이름 (위쪽 / 오른쪽 모서리만 사용)
+BORDER_SNAP = 6.0                  # 찍은 좌표 근처(pt)에 실제 경계선이 있으면 그 선에 맞춤
 
 
 @check(REGIONS)
 def check_regions(ctx: ReviewContext) -> CheckResult:
     """
-    designation  : part list 와 같은 방식 — coordinates.py 'designation'(제목 줄)부터 위로 표 스캔
+    designation    : part list 와 같은 방식 — coordinates.py 'designation'(제목 줄)부터 위로 표 스캔
     circuit diagram: designation 표 윗변 가운데에서 곧장 위로 올라가 처음 만나는 가로선이 밑변인 닫힌 네모
+    도면           : 세로는 part list 윗변 ~ 도면 경계선 윗변, 가로는 circuit diagram 네모 오른쪽 변 ~ 도면 경계선 오른쪽 변
+                     (번호 네모는 이 영역 안에서 찾는다)
     """
-    if DESIGNATION_KEY not in COORDINATES:
-        return CheckResult("warn", "coordinates.py 에 'designation' 영역이 없어 도면 영역을 찾지 못했습니다.",
-                           details=["좌표 수집기로 designation 표의 제목 줄을 'designation' 이름으로 찍어 주세요."])
-    page, header = ctx.region(DESIGNATION_KEY)
+    out = {"designation": None, "circuit_diagram": None, "drawing": None, "border": None}
+    overlays, details, problems = [], [], []
+    page = ctx.page(PART_LIST_KEY)
     pn = page.number
-    out = {"designation": None, "circuit_diagram": None}
-    overlays, details = [], []
-    try:
-        des = find_part_list(page, header, what="designation")
-    except PartListNotFound as e:
-        return CheckResult("warn", "designation 표를 찾지 못했습니다.", details=str(e).splitlines(),
-                           overlays=[Overlay(pn, header, "#e03131", 2, "designation 기준 위치")], data=out)
+    des = None
+    if DESIGNATION_KEY not in COORDINATES:
+        problems.append("coordinates.py 에 'designation' 영역이 없음")
+    else:
+        dpage, header = ctx.region(DESIGNATION_KEY)
+        try:
+            des = find_part_list(dpage, header, what="designation")
+        except PartListNotFound as e:
+            problems.append("designation 표를 찾지 못함")
+            details += str(e).splitlines()
+            overlays.append(Overlay(pn, header, "#e03131", 2, "designation 기준 위치"))
+    if des is None:
+        _drawing_area(ctx, page, None, out, overlays, details, problems)
+        return CheckResult("warn", " / ".join(problems), details=details, overlays=overlays, data=out)
     out["designation"] = des
     overlays.append(Overlay(pn, des.rect, "#7048e8", 2, f"designation ({des.row_count}행)"))
     details.append(f"designation 표: {tuple(round(v, 1) for v in des.rect)} pt, 행 {des.row_count}개, "
@@ -246,19 +256,73 @@ def check_regions(ctx: ReviewContext) -> CheckResult:
     details.append(f"  열: {des.header}")
 
     start = pymupdf.Point((des.rect.x0 + des.rect.x1) / 2, des.rect.y0)
+    cd = None
     try:
         box = box_above(page, start)
+        cd = box.rect
+        out["circuit_diagram"] = cd
+        overlays.append(Overlay(pn, cd, "#1098ad", 2, "circuit diagram"))
+        details.append(f"circuit diagram: {tuple(round(v, 1) for v in cd)} pt "
+                       f"(designation 윗변 가운데 x={start.x:.1f} 에서 위로 올라가 y={box.hit_y:.1f} 선을 만남)")
     except RegionNotFound as e:
+        problems.append("circuit diagram 영역을 찾지 못함")
         details.append(f"circuit diagram: {e}")
         overlays.append(Overlay(pn, pymupdf.Rect(start.x - 3, 0, start.x + 3, start.y), "#e03131", 1, "위로 찾은 길"))
-        return CheckResult("warn", "designation 표는 찾았지만 circuit diagram 영역은 찾지 못했습니다.",
-                           details=details, overlays=overlays, data=out)
-    out["circuit_diagram"] = box.rect
-    overlays.append(Overlay(pn, box.rect, "#1098ad", 2, "circuit diagram"))
-    details.append(f"circuit diagram: {tuple(round(v, 1) for v in box.rect)} pt "
-                   f"(designation 윗변 가운데 x={start.x:.1f} 에서 위로 올라가 y={box.hit_y:.1f} 선을 만남)")
-    return CheckResult("ok", "designation 표와 circuit diagram 영역을 찾았습니다.",
+    _drawing_area(ctx, page, cd, out, overlays, details, problems)
+    if problems:
+        return CheckResult("warn", " / ".join(problems), details=details, overlays=overlays, data=out)
+    return CheckResult("ok", "designation 표, circuit diagram, 도면 영역을 찾았습니다.",
                        details=details, overlays=overlays, data=out)
+
+
+def _snap(groups, value, cross_lo, cross_hi):
+    """찍은 좌표 근처(BORDER_SNAP)에 있고 [cross_lo, cross_hi] 를 대부분 덮는 실제 선이 있으면 그 위치."""
+    best = None
+    for pos, ivs in groups:
+        if abs(pos - value) <= BORDER_SNAP and _coverage(ivs, cross_lo, cross_hi) >= 0.5:
+            if best is None or abs(pos - value) < abs(best - value):
+                best = pos
+    return best
+
+
+def _drawing_area(ctx, page, cd, out, overlays, details, problems):
+    """도면 영역 = part list 윗변 ~ 도면 경계선 윗변 (세로), circuit diagram 오른쪽 변 ~ 도면 경계선 오른쪽 변 (가로)."""
+    pl = ctx.results.get(PART_LIST)
+    if not pl or not pl.data:
+        problems.append("part list 가 없어 도면 영역을 정하지 못함")
+        return
+    table = pl.data
+    pn = page.number
+    bottom = table.rect.y0 - DRAWING_GAP
+    if BORDER_KEY in COORDINATES:
+        _bp, b = ctx.region(BORDER_KEY)
+        H, V = vector_segments(page)
+        Hg, Vg = _merge(H), _merge(V)
+        left_guess = cd.x1 if cd else table.rect.x0
+        top = _snap(Hg, b.y0, left_guess, b.x1)
+        right = _snap(Vg, b.x1, b.y0, bottom)
+        details.append(f"도면 경계선: 윗변 y={top if top is not None else b.y0:.1f}"
+                       f"{'' if top is not None else ' (찍은 좌표 그대로)'}, 오른쪽 변 x={right if right is not None else b.x1:.1f}"
+                       f"{'' if right is not None else ' (찍은 좌표 그대로)'} pt")
+        top = b.y0 if top is None else top
+        right = b.x1 if right is None else right
+        out["border"] = pymupdf.Rect(left_guess, top, right, bottom)
+    else:
+        problems.append("coordinates.py 에 '도면 경계선' 영역이 없음 → 페이지 위쪽·part list 오른쪽 끝을 대신 사용")
+        top = (page.rect * page.derotation_matrix).normalize().y0
+        right = table.rect.x1
+    if cd is not None:
+        left = cd.x1
+    else:
+        left = table.rect.x0
+        problems.append("circuit diagram 을 못 찾아 도면 영역 왼쪽은 part list 왼쪽 끝을 사용")
+    area = pymupdf.Rect(left, top, right, bottom)
+    if area.is_empty or area.width < 5 or area.height < 5:
+        problems.append("도면 영역이 비어 있음 (경계선·circuit diagram·part list 위치 확인 필요)")
+        return
+    out["drawing"] = area
+    overlays.append(Overlay(pn, area, "#1971c2", 2, "도면"))
+    details.append(f"도면 영역: {tuple(round(v, 1) for v in area)} pt")
 
 
 # ---------------------------------------------------------------------
@@ -292,7 +356,12 @@ def check_part_numbers(ctx: ReviewContext) -> CheckResult:
     table = pl.data
     page = ctx.page(PART_LIST_KEY)
     pn = page.number
-    region = drawing_region(page, table)
+    reg = ctx.results.get(REGIONS)
+    region = reg.data.get("drawing") if reg and isinstance(reg.data, dict) else None
+    region_note = "도면 영역 (도면 영역 찾기 결과)"
+    if region is None:                               # 도면 영역을 못 찾으면 예전 방식: part list 위쪽, part list 폭
+        region = drawing_region(page, table)
+        region_note = "도면 영역 (part list 위쪽 — 도면 영역 찾기 실패로 예전 방식)"
     boxes, loose = find_number_boxes(page, region)
 
     by_no: dict[str, list] = {}
@@ -339,7 +408,7 @@ def check_part_numbers(ctx: ReviewContext) -> CheckResult:
         row_ovs.append(Overlay(pn, by_no[n][0].rect + (-3, -3, 3, 3), "#e03131", 3, f"No.{n} part list에 없음"))
 
     details = [
-        f"도면 영역 (part list 위쪽): {tuple(round(v, 1) for v in region)} pt",
+        f"{region_note}: {tuple(round(v, 1) for v in region)} pt",
         f"찾은 번호 네모 {len(boxes)}개 (크기와 상관없이 숫자 하나만 든 네모): "
         f"{', '.join(b.text for b in sorted(boxes, key=lambda b: (b.rect.y0, b.rect.x0))) or '없음'}",
         f"part list 번호 {len(pl_numbers)}개: {', '.join(sorted(pl_numbers, key=lambda s: (len(s), s))) or '없음'}",
