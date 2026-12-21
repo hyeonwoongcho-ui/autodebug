@@ -345,7 +345,7 @@ class ReviewApp(_Base):
     def _type_note(self):
         label = review.DRAWING_TYPES[self.drawing_type]
         if self.drawing_type == "harness":
-            return f"{label} 도면: part list·화살표 번호·조립/체결(부품·전선 DB) 검토"
+            return f"{label} 도면: part list·번호 네모·조립/체결(부품·전선 DB) 검토"
         return f"{label} 도면: 아직 검토 항목이 없습니다 (하네스 전용 검토·도구는 꺼 둠)"
 
     def _apply_type_ui(self):

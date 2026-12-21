@@ -47,7 +47,6 @@ import excel_pdf
 import partsdb
 from coordio import load_coordinates
 from assembly import PartRef, adjacent_pairs, check_pair, groups_from_pairs, union_rect
-from arrows import find_arrow_numbers
 from numberbox import find_number_boxes, norm_no
 from partlist import PartListNotFound, _coverage, _merge, find_part_list, save_debug_image, vector_segments
 from regions import RegionNotFound, box_above
@@ -143,7 +142,7 @@ class ReviewContext:
 # =====================================================================
 # 검토 항목 등록
 # =====================================================================
-# 도면 종류. 지금까지 만든 검토 항목(part list, 화살표 번호, 조립/체결·부품/전선 DB)은 하네스 도면 전용.
+# 도면 종류. 지금까지 만든 검토 항목(part list, 번호 네모, 조립/체결·부품/전선 DB)은 하네스 도면 전용.
 DRAWING_TYPES = {"harness": "하네스", "special": "특주", "manhour": "공수"}
 DEFAULT_TYPE = "harness"
 
@@ -230,7 +229,7 @@ def check_regions(ctx: ReviewContext) -> CheckResult:
     designation    : part list 와 같은 방식 — coordinates.py 'designation'(제목 줄)부터 위로 표 스캔
     circuit diagram: designation 표 윗변 가운데에서 곧장 위로 올라가 처음 만나는 가로선이 밑변인 닫힌 네모
     도면           : 세로는 part list 윗변 ~ 도면 경계선 윗변, 가로는 circuit diagram 네모 오른쪽 변 ~ 도면 경계선 오른쪽 변
-                     (도면 번호는 이 영역 안에서 화살표에 연결된 숫자로 찾는다)
+                     (번호 네모는 이 영역 안에서 찾는다)
     """
     out = {"designation": None, "circuit_diagram": None, "drawing": None, "border": None}
     overlays, details, problems = [], [], []
@@ -327,9 +326,9 @@ def _drawing_area(ctx, page, cd, out, overlays, details, problems):
 
 
 # ---------------------------------------------------------------------
-# 2. Part list 번호 ↔ 도면 화살표 번호 대조 (도면 영역 안에서 화살표에 연결된 숫자)
+# 2. Part list 번호 ↔ 도면 번호 네모 대조
 # ---------------------------------------------------------------------
-PART_NUMBERS = "Part list 번호 ↔ 도면 화살표 번호"
+PART_NUMBERS = "Part list 번호 ↔ 도면 번호 네모"
 DRAWING_GAP = 1.0      # part list 윗선과 도면 영역 사이 여백 (pt)
 
 
@@ -366,26 +365,16 @@ def check_part_numbers(ctx: ReviewContext) -> CheckResult:
     if region is None:                               # 도면 영역을 못 찾으면 예전 방식: part list 위쪽, part list 폭
         region = drawing_region(page, table)
         region_note = "도면 영역 (part list 위쪽 — 도면 영역 찾기 실패로 예전 방식)"
-
-    col = _no_column(table.header)
-    want = set()
-    for row in table.rows:
-        cells = list(row.values())
-        no = norm_no(cells[col] if col < len(cells) else "")
-        if no:
-            want.add(no)
-    # 도면 번호 = 도면 영역 안에서 화살표(지시선 + 화살촉)에 연결된 숫자
-    hits, loose, arrows = find_arrow_numbers(page, region, want)
-    # 닫힌 번호 네모는 번호 대조에 쓰지 않고, 붙어 있는 네모(조립 묶음) 검토에만 넘긴다
-    boxes, _ = find_number_boxes(page, region)
+    boxes, loose = find_number_boxes(page, region)
 
     by_no: dict[str, list] = {}
-    for h in hits:
-        by_no.setdefault(h.number, []).append(h)
+    for b in boxes:
+        by_no.setdefault(b.number, []).append(b)
     loose_by_no: dict[str, list] = {}
     for l in loose:
         loose_by_no.setdefault(l["number"], []).append(l)
 
+    col = _no_column(table.header)
     rows, row_ovs = [], []
     pl_numbers, missing, text_only, blank, absent = set(), [], [], [], []
     for i, row in enumerate(table.rows):
@@ -399,16 +388,16 @@ def check_part_numbers(ctx: ReviewContext) -> CheckResult:
             row_ovs.append(Overlay(pn, table.row_rects[i], "#e67700", 3, "번호 없음"))
             continue
         pl_numbers.add(no)
-        found_hits = by_no.get(no, [])
-        if found_hits:
-            rows.append([raw, desc, str(len(found_hits)), "있음"])
-            row_ovs.append(Overlay(pn, found_hits[0].attach + (-3, -3, 3, 3), "#2f9e44", 3, f"No.{raw}"))
+        hits = by_no.get(no, [])
+        if hits:
+            rows.append([raw, desc, str(len(hits)), "있음"])
+            row_ovs.append(Overlay(pn, hits[0].rect + (-3, -3, 3, 3), "#2f9e44", 3, f"No.{raw}"))
         elif loose_by_no.get(no):
             text_only.append(raw)
             absent.append(raw)
             found = sorted(loose_by_no[no], key=lambda l: (l["rect"].y0, l["rect"].x0))
-            kinds = sorted({l["kind"] for l in found if l["kind"]})
-            rows.append([raw, desc, "0", f"없음 (숫자 '{no}' {len(found)}곳 있지만 화살표에 연결 안 됨: {', '.join(kinds)})"])
+            kinds = sorted({l["kind"] for l in found})
+            rows.append([raw, desc, "0", f"없음 (숫자 '{no}' {len(found)}곳 있지만 번호 네모 아님: {', '.join(kinds)})"])
             for k, l in enumerate(found, 1):
                 row_ovs.append(Overlay(pn, l["rect"] + (-3, -3, 3, 3), "#e03131", 3, f"No.{raw}({k})"))
         else:
@@ -421,33 +410,26 @@ def check_part_numbers(ctx: ReviewContext) -> CheckResult:
     extra = sorted((n for n in by_no if n not in pl_numbers), key=lambda s: (len(s), s))
     for n in extra:
         rows.append([n, "(part list에 없음)", str(len(by_no[n])), "도면에만 있음"])
-        row_ovs.append(Overlay(pn, by_no[n][0].attach + (-3, -3, 3, 3), "#e03131", 3, f"No.{n} part list에 없음"))
-
-    def _pt(p):
-        return f"({p.x:.1f}, {p.y:.1f})"
+        row_ovs.append(Overlay(pn, by_no[n][0].rect + (-3, -3, 3, 3), "#e03131", 3, f"No.{n} part list에 없음"))
 
     details = [
         f"{region_note}: {tuple(round(v, 1) for v in region)} pt",
-        f"찾은 화살표 {len(arrows)}개 (채운 삼각형 {sum(a.style == '채운 삼각형' for a in arrows)}개, "
-        f"V자 선 {sum(a.style == 'V자 선' for a in arrows)}개)",
-        f"화살표에 연결된 도면 번호 {len(hits)}개: "
-        f"{', '.join(h.text for h in sorted(hits, key=lambda h: (h.rect.y0, h.rect.x0))) or '없음'}",
+        f"찾은 번호 네모 {len(boxes)}개 (크기와 상관없이 숫자 하나만 든 네모): "
+        f"{', '.join(b.text for b in sorted(boxes, key=lambda b: (b.rect.y0, b.rect.x0))) or '없음'}",
         f"part list 번호 {len(pl_numbers)}개: {', '.join(sorted(pl_numbers, key=lambda s: (len(s), s))) or '없음'}",
     ]
-    for h in sorted(hits, key=lambda h: (len(h.number), h.number, h.rect.y0)):
-        details.append(f"    No.{h.text}: 숫자 {tuple(round(v, 1) for v in h.rect)} ← {h.arrow.style} 화살표 "
-                       f"(화살촉 {_pt(h.arrow.tip)}, 지시선 {len(h.arrow.path) - 1}마디 {h.arrow.length:.1f}pt), "
-                       f"{h.end}까지 {h.gap:.1f}pt")
     if missing or text_only:
-        details.append(f"도면 화살표 번호에 없는 part list 번호: {', '.join(absent)}")
+        details.append(f"도면 네모에 없는 part list 번호: {', '.join(absent)}")
     if text_only:
-        details.append(f"  └ 이 중 숫자는 있지만 화살표에 연결되지 않은 번호: {', '.join(text_only)}")
+        details.append(f"  └ 이 중 숫자는 있지만 네모가 없거나, 다른 글자와 같은 칸에 있는 번호: {', '.join(text_only)}")
     # part list 와 맞지 않는 번호마다 자세한 사유
+    hs = sorted(b.text_rect.height for b in boxes)
+    box_h = hs[len(hs) // 2] if hs else None
     for raw in absent:
         no = norm_no(raw)
         found = loose_by_no.get(no, [])
         if found:
-            details.append(f"[No.{raw} 사유] 도면 영역에서 숫자 '{no}' 글자를 {len(found)}곳 찾았지만, 모두 화살표에 연결되지 않음:")
+            details.append(f"[No.{raw} 사유] 도면 영역에서 숫자 '{no}' 글자를 {len(found)}곳 찾았지만, 모두 번호 네모로 인정되지 않음:")
             for k, l in enumerate(sorted(found, key=lambda l: (l["rect"].y0, l["rect"].x0)), 1):
                 if k > LOOSE_SHOW:
                     details.append(f"    … 외 {len(found) - LOOSE_SHOW}곳 (그림에는 모두 표시)")
@@ -455,7 +437,8 @@ def check_part_numbers(ctx: ReviewContext) -> CheckResult:
                 details.append(f"    ({k}) [그림의 No.{raw}({k})] '{l['text']}' 위치 {tuple(round(v, 1) for v in l['rect'])} pt — {l['kind']}")
                 for reason in l["reasons"]:
                     details.append(f"        · {reason}")
-                details.append(f"        · 글자 칸 높이 {l['rect'].height:.1f}pt")
+                details.append(f"        · 글자 칸 높이 {l['rect'].height:.1f}pt" + (
+                    f" (찾은 번호 네모 숫자들은 보통 {box_h:.1f}pt)" if box_h else ""))
         else:
             details.append(f"[No.{raw} 사유] 도면 영역 안에 숫자 '{no}' 글자가 하나도 없음")
             outside = [w for w in page.get_text("words")
@@ -466,12 +449,12 @@ def check_part_numbers(ctx: ReviewContext) -> CheckResult:
                 locs = ", ".join(str(tuple(round(v, 1) for v in w[:4])) for w in outside[:LOOSE_SHOW])
                 more = f" 외 {len(outside) - LOOSE_SHOW}곳" if len(outside) > LOOSE_SHOW else ""
                 details.append(f"        · 도면 영역 밖(part list 표 제외)에는 같은 숫자가 {len(outside)}곳 있음: {locs}{more} "
-                               "— 번호가 도면 영역 밖에 있거나, 도면 영역이 잘못 잡혔을 수 있음")
+                               "— 번호 네모가 도면 영역 밖에 있거나, 도면 영역이 잘못 잡혔을 수 있음")
             else:
-                details.append("        · 페이지 전체(part list 표 제외)에도 이 숫자 글자가 없음 — 번호가 빠졌거나, "
+                details.append("        · 페이지 전체(part list 표 제외)에도 이 숫자 글자가 없음 — 번호 네모가 빠졌거나, "
                                "숫자가 글자가 아닌 선(외곽선)으로 그려졌을 수 있음")
     if extra:
-        details.append(f"part list에 없는 도면 번호(화살표에 연결된 숫자): {', '.join(extra)}")
+        details.append(f"part list에 없는 도면 번호: {', '.join(extra)}")
     if blank:
         details.append(f"번호 칸이 비어 있는 part list 행: {blank}")
     if not page.get_text("words", clip=region):
@@ -487,17 +470,15 @@ def check_part_numbers(ctx: ReviewContext) -> CheckResult:
     elif blank:
         status, summary = "warn", f"번호는 모두 맞지만 번호 칸이 빈 행이 {len(blank)}개 있습니다."
     else:
-        status, summary = "ok", f"part list 번호 {len(pl_numbers)}개와 화살표에 연결된 도면 번호가 모두 일치합니다."
+        status, summary = "ok", f"part list 번호 {len(pl_numbers)}개와 도면 번호 네모가 모두 일치합니다."
 
     overlays = [Overlay(pn, region, "#1971c2", 2, "도면 영역")]
-    for h in hits:
-        c = "#2f9e44" if h.number in pl_numbers else "#e03131"
-        overlays.append(Overlay(pn, h.attach + (-1.5, -1.5, 1.5, 1.5), c, 2, ""))
-        overlays.append(Overlay(pn, pymupdf.Rect(h.arrow.head) + (-1, -1, 1, 1), c, 1, ""))
+    overlays += [Overlay(pn, b.rect + (-1.5, -1.5, 1.5, 1.5),
+                         "#2f9e44" if b.number in pl_numbers else "#e03131", 2, "") for b in boxes]
     overlays += [o for o, r in zip(row_ovs, rows) if r[3] != "있음"]
     return CheckResult(status, summary, details=details, overlays=overlays,
-                       table=TableData(["No.", "품목", "도면 화살표 수", "결과"], rows, row_ovs),
-                       data={"region": region, "boxes": boxes, "arrow_numbers": hits, "arrows": arrows})
+                       table=TableData(["No.", "품목", "도면 네모 수", "결과"], rows, row_ovs),
+                       data={"region": region, "boxes": boxes})
 
 
 # ---------------------------------------------------------------------
@@ -661,7 +642,7 @@ def run_review(doc: pymupdf.Document, pdf_path: str = "", drawing_type: str = DE
         out.append(res)
     if not out:
         res = CheckResult("warn", f"{DRAWING_TYPES[key]} 도면에는 아직 등록된 검토 항목이 없습니다.",
-                          details=["지금까지 만든 검토 항목(part list 읽기, 화살표 번호 대조, 조립/체결·부품/전선 DB)은 하네스 도면 전용입니다.",
+                          details=["지금까지 만든 검토 항목(part list 읽기, 번호 네모 대조, 조립/체결·부품/전선 DB)은 하네스 도면 전용입니다.",
                                    f"{DRAWING_TYPES[key]} 도면 검토 항목은 review.py 에 @check(..., types=(\"{key}\",)) 로 추가하면 여기에 나타납니다."])
         res.name = "검토 항목 없음"
         out.append(res)
