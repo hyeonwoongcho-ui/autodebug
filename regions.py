@@ -19,7 +19,7 @@ import pymupdf
 
 from partlist import LINE_TOL, _coverage, _merge, _spans, vector_segments
 
-EDGE_COVER = 0.9          # 네모의 윗변/밑변이 이 비율 이상 그려져 있어야 닫힌 것으로 인정
+EDGE_COVER = 0.9          # 네모의 밑변이 이 비율 이상 그려져 있어야 인정 (윗변은 끊김 없이 이어져야 함)
 MIN_SIDE = 5.0            # 이보다 작은 네모는 영역으로 보지 않음 (pt)
 
 
@@ -63,8 +63,9 @@ def box_above(page: pymupdf.Page, start: pymupdf.Point, segments=None) -> BoxAbo
         for rx, rivs in rights[:8]:
             if _coverage(hit_ivs, lx, rx) < EDGE_COVER:
                 continue                                    # 밑변이 두 세로선 사이를 덮지 않음
-            tops = sorted((y for y, ivs in Hg if y < hit_y - MIN_SIDE and _coverage(ivs, lx, rx) >= EDGE_COVER),
-                          reverse=True)
+            # 윗변은 완전히 막힌 선이어야 한다: 왼쪽 세로선부터 오른쪽 세로선까지 끊김 없이 이어진 선.
+            # 중간이 끊어진 선(안쪽 전선, 점선 등)은 건너뛰고 계속 위로 올라간다.
+            tops = sorted((y for y, ivs in Hg if y < hit_y - MIN_SIDE and _spans(ivs, lx, rx)), reverse=True)
             for ty in tops:
                 if _spans(livs, ty, hit_y) and _spans(rivs, ty, hit_y):
                     r = pymupdf.Rect(lx, ty, rx, hit_y)

@@ -14,6 +14,7 @@ p.insert_text((45, 40), "CIRCUIT DIAGRAM", fontsize=8)
 for y in (120, 180, 240): p.draw_line((60, y), (300, y), width=0.5)        # 안쪽 전선(가로)
 p.draw_line((150, 380), (150, 460), width=0.5)                             # 밑변에 닿는 전선(세로)
 p.draw_line((60, 300), (290, 300), width=0.5)
+p.draw_line((38.9, 200), (245, 200), width=0.5); p.draw_line((255, 200), (419.7, 200), width=0.5)  # 가운데가 끊어진 가로선 (윗변으로 보면 안 됨)
 # designation 표: 제목 줄 y 497.44~506.69, 위로 2행
 xs = [34.26, 80, 200, 300 if right > 320 else right - 30, right]; ys = [506.69, 497.44, 488.19, 478.94]
 for x in xs: p.draw_line((x, ys[-1]), (x, ys[0]), width=0.5)
