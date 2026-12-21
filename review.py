@@ -382,6 +382,20 @@ def check_part_numbers(ctx: ReviewContext) -> CheckResult:
     by_no: dict[str, list] = {}
     for h in hits:
         by_no.setdefault(h.number, []).append(h)
+    # 묶인 번호(서로 맞닿은 번호 네모 묶음)는 하나로 본다: 묶음 안 번호 중 하나라도 화살표에 연결되면 모두 통과
+    hit_spots = {(round(h.rect.x0, 2), round(h.rect.y0, 2)) for h in hits}
+    group_pass: dict[str, tuple[str, list[str], pymupdf.Rect]] = {}   # 번호 → (화살표가 붙은 번호, 묶음 번호들, 묶음 영역)
+    bundles = []
+    for g in groups_from_pairs(len(boxes), adjacent_pairs(boxes)):
+        members = [boxes[i] for i in g]
+        nums = [b.number for b in sorted(members, key=lambda b: (b.rect.y0, b.rect.x0))]
+        via = [b.number for b in members if (round(b.text_rect.x0, 2), round(b.text_rect.y0, 2)) in hit_spots]
+        area = union_rect([b.rect for b in members])
+        bundles.append((nums, via, area))
+        if via:
+            for n in nums:
+                if n not in by_no:
+                    group_pass[n] = (via[0], nums, area)
     loose_by_no: dict[str, list] = {}
     for l in loose:
         loose_by_no.setdefault(l["number"], []).append(l)
@@ -403,6 +417,10 @@ def check_part_numbers(ctx: ReviewContext) -> CheckResult:
         if found_hits:
             rows.append([raw, desc, str(len(found_hits)), "있음"])
             row_ovs.append(Overlay(pn, found_hits[0].attach + (-3, -3, 3, 3), "#2f9e44", 3, f"No.{raw}"))
+        elif no in group_pass:
+            via, nums, area = group_pass[no]
+            rows.append([raw, desc, "0", f"있음 (묶음 {'-'.join(nums)}: No.{via} 화살표로 통과)"])
+            row_ovs.append(Overlay(pn, area + (-3, -3, 3, 3), "#2f9e44", 3, f"No.{raw} 묶음"))
         elif loose_by_no.get(no):
             text_only.append(raw)
             absent.append(raw)
@@ -438,6 +456,11 @@ def check_part_numbers(ctx: ReviewContext) -> CheckResult:
         details.append(f"    No.{h.text}: 숫자 {tuple(round(v, 1) for v in h.rect)} ← {h.arrow.style} 화살표 "
                        f"(화살촉 {_pt(h.arrow.tip)}, 지시선 {len(h.arrow.path) - 1}마디 {h.arrow.length:.1f}pt), "
                        f"{h.end}까지 {h.gap:.1f}pt")
+    for nums, via, area in bundles:
+        if via:
+            details.append(f"묶인 번호 {'-'.join(nums)} {tuple(round(v, 1) for v in area)}: No.{', No.'.join(via)} 화살표로 묶음 전체 통과")
+        else:
+            details.append(f"묶인 번호 {'-'.join(nums)} {tuple(round(v, 1) for v in area)}: 묶음 안 번호 중 화살표에 연결된 번호가 없음")
     if missing or text_only:
         details.append(f"도면 화살표 번호에 없는 part list 번호: {', '.join(absent)}")
     if text_only:
@@ -448,6 +471,9 @@ def check_part_numbers(ctx: ReviewContext) -> CheckResult:
         found = loose_by_no.get(no, [])
         if found:
             details.append(f"[No.{raw} 사유] 도면 영역에서 숫자 '{no}' 글자를 {len(found)}곳 찾았지만, 모두 화살표에 연결되지 않음:")
+            for nums, via, _area in bundles:
+                if no in nums and not via:
+                    details.append(f"    · 묶인 번호 {'-'.join(nums)} 안에 있지만, 묶음 안 어느 번호에도 화살표가 연결되지 않음")
             for k, l in enumerate(sorted(found, key=lambda l: (l["rect"].y0, l["rect"].x0)), 1):
                 if k > LOOSE_SHOW:
                     details.append(f"    … 외 {len(found) - LOOSE_SHOW}곳 (그림에는 모두 표시)")
@@ -487,14 +513,15 @@ def check_part_numbers(ctx: ReviewContext) -> CheckResult:
     elif blank:
         status, summary = "warn", f"번호는 모두 맞지만 번호 칸이 빈 행이 {len(blank)}개 있습니다."
     else:
-        status, summary = "ok", f"part list 번호 {len(pl_numbers)}개와 화살표에 연결된 도면 번호가 모두 일치합니다."
+        status, summary = "ok", f"part list 번호 {len(pl_numbers)}개와 화살표에 연결된 도면 번호가 모두 일치합니다." + (
+            f" (묶인 번호 {len(group_pass)}개는 같은 묶음의 화살표로 통과)" if group_pass else "")
 
     overlays = [Overlay(pn, region, "#1971c2", 2, "도면 영역")]
     for h in hits:
         c = "#2f9e44" if h.number in pl_numbers else "#e03131"
         overlays.append(Overlay(pn, h.attach + (-1.5, -1.5, 1.5, 1.5), c, 2, ""))
         overlays.append(Overlay(pn, pymupdf.Rect(h.arrow.head) + (-1, -1, 1, 1), c, 1, ""))
-    overlays += [o for o, r in zip(row_ovs, rows) if r[3] != "있음"]
+    overlays += [o for o, r in zip(row_ovs, rows) if not r[3].startswith("있음")]
     return CheckResult(status, summary, details=details, overlays=overlays,
                        table=TableData(["No.", "품목", "도면 화살표 수", "결과"], rows, row_ovs),
                        data={"region": region, "boxes": boxes, "arrow_numbers": hits, "arrows": arrows})
