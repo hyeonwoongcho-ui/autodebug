@@ -1,5 +1,5 @@
 """시험용: designation 표 + circuit diagram 네모가 있는 도면 (python tests/make_regions_test.py tests/data/sample.pdf tests/data/regions.pdf)"""
-import pymupdf, sys, runpy
+import pymupdf, sys
 src = sys.argv[1]; out = sys.argv[2]
 doc = pymupdf.open(src); p = doc[0]
 p.draw_rect(pymupdf.Rect(20, 15, 822, 585), width=1.0)                    # 도면 테두리
