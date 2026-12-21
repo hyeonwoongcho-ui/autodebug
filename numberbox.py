@@ -9,6 +9,7 @@
   3. 그 선들로 만들 수 있는 네모 중 끊김 없이 닫히고, 안에 그 숫자 하나만 들어 있는
      가장 작은 네모를 '번호 네모'로 인정한다.
   - 네모 크기·모양(가로세로 비율)은 따지지 않는다. 작은 칸이든 큰 칸이든, 길쭉한 칸이든 숫자 하나만 들어 있으면 인정.
+  - 숫자에 딱 붙어 글자 칸보다 작은 네모도 찾는다 (선을 글자 칸 바깥이 아니라 숫자 가운데에서부터 찾음).
   - 네모가 사각형 하나로 그려졌든, 선 4개로 따로 그려졌든 모두 찾는다.
   - 'NOTE 1. ...' 처럼 다른 글자와 같이 들어 있는 칸, 숫자가 둘 이상 든 칸은 제외된다.
 """
@@ -25,6 +26,7 @@ from partlist import LINE_TOL, _coverage, _merge, vector_segments
 BOX_MIN = 2.0        # 네모 한 변 최소 길이 (pt) — 선 겹침을 네모로 잘못 보지 않게
 EDGE_COVER = 0.9     # 네모의 각 변이 이 비율 이상 그려져 있어야 닫힌 네모로 인정
 CANDIDATES = 6       # 방향마다 살펴볼 선 수 (가까운 순). 숫자와 네모 사이에 다른 선이 지나가도 찾도록
+GLYPH_KEEP = 0.25    # 글자 가운데에서 글자 칸 크기의 이 비율 안쪽의 선은 숫자를 지나는 선으로 보고 무시
 
 _CIRCLED = {chr(0x2460 + i): str(i + 1) for i in range(20)}          # ①~⑳ → 1~20
 _STRIP = "()[]{}<>.,:;'\"#*-_ "
@@ -44,15 +46,16 @@ class NumberBox:
     text_rect: pymupdf.Rect
 
 
-def _lines_toward(groups, pos, cross, direction):
+def _lines_toward(groups, pos, cross, direction, min_gap):
     """
-    pos 에서 direction(-1: 작은 쪽, +1: 큰 쪽)으로, cross 지점을 지나는 선들을 가까운 순서로
-    최대 CANDIDATES 개 [(위치, 구간 목록), ...]. 거리 제한 없음.
+    pos(숫자 글자 가운데)에서 direction(-1: 작은 쪽, +1: 큰 쪽)으로 min_gap 이상 떨어진,
+    cross 지점을 지나는 선들을 가까운 순서로 최대 CANDIDATES 개 [(위치, 구간 목록), ...].
+    글자 칸(글꼴 높이만큼 잡힌 상자)보다 안쪽에 있는 선도 찾으므로, 숫자에 딱 붙은 작은 네모도 찾는다.
     """
     found = []
     for p, ivs in groups:
         d = (p - pos) * direction
-        if d >= -LINE_TOL and any(a - LINE_TOL <= cross <= b + LINE_TOL for a, b in ivs):
+        if d >= min_gap and any(a - LINE_TOL <= cross <= b + LINE_TOL for a, b in ivs):
             found.append((d, p, ivs))
     found.sort(key=lambda t: t[0])
     return [(p, ivs) for _d, p, ivs in found[:CANDIDATES]]
@@ -81,10 +84,13 @@ def find_number_boxes(page: pymupdf.Page, region: pymupdf.Rect, segments=None) -
             continue
         tr = pymupdf.Rect(w[:4])
         cx, cy = (tr.x0 + tr.x1) / 2, (tr.y0 + tr.y1) / 2
-        tops = _lines_toward(Hg, tr.y0, cx, -1)
-        bots = _lines_toward(Hg, tr.y1, cx, +1)
-        lefts = _lines_toward(Vg, tr.x0, cy, -1)
-        rights = _lines_toward(Vg, tr.x1, cy, +1)
+        # 글자 칸(tr)은 글꼴 기준이라 실제 숫자 모양보다 위아래로 크다. 숫자에 딱 붙은 작은 네모는
+        # 선이 글자 칸 안쪽에 있으므로, 글자 가운데에서 출발해 숫자 모양 안쪽(가운데 부근)만 피한다.
+        gy, gx = tr.height * GLYPH_KEEP, tr.width * GLYPH_KEEP
+        tops = _lines_toward(Hg, cy, cx, -1, gy)
+        bots = _lines_toward(Hg, cy, cx, +1, gy)
+        lefts = _lines_toward(Vg, cx, cy, -1, gx)
+        rights = _lines_toward(Vg, cx, cy, +1, gx)
         combos = []
         for t in tops:
             for b in bots:
