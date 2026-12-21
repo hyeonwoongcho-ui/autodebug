@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # 이 파일은 pdf_coord_picker.py 가 자동 생성합니다.
 # 직접 수정해도 되지만, 형식(파이썬 딕셔너리)은 유지해 주세요.
-# 마지막 저장: 2026-12-21 13:27:40
+# 마지막 저장: 2026-12-21 13:37:12
 #
 # 좌표계: PDF 포인트(pt), 페이지 왼쪽 위 원점, 오른쪽 +x / 아래 +y (PyMuPDF 기준)
 #   회전된 페이지도 '회전 전 원본' 좌표로 저장되므로 get_text(clip=...)에 그대로 쓸 수 있음
@@ -36,4 +36,11 @@ COORDINATES = {   'part list': {   'type': 'rect',
                        'rect': (34.26, 496.43, 405.59, 506.78),
                        'norm': (0.04069, 0.83395, 0.48176, 0.85134),
                        'page_size': (841.89, 595.28),
-                       'source': 'D203-92386A-000-HARNESS-ECAT CHILLER OUT TO TMF IN.pdf'}}
+                       'source': 'D203-92386A-000-HARNESS-ECAT CHILLER OUT TO TMF IN.pdf'},
+    '도면 경계선': {   'type': 'rect',
+                  'page': 1,
+                  'rect': (408.32, 20.15, 808.16, 298.02),
+                  'norm': (0.485, 0.03385, 0.95994, 0.50064),
+                  'page_size': (841.89, 595.28),
+                  'source': 'D203-92386A-000-HARNESS-ECAT CHILLER OUT TO TMF IN.pdf',
+                  'memo': '위쪽 / 오른쪽 모서리만 적용'}}
