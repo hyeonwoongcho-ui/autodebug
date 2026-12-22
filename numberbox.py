@@ -173,7 +173,7 @@ def _diagnose(w, tr, cx, cy, dirs, combos, other_box, shapes, all_words):
         return [r for r in rs if r.contains(pymupdf.Point(cx, cy)) and r.width <= big and r.height <= big]
 
     if around(curves):
-        reasons.append(f"숫자를 곡선 도형 {_r(around(curves)[0])}이 둘러싸고 있음 — 동그라미·둥근 모서리는 네모 선으로 읽지 않음")
+        reasons.append(f"숫자를 곡선 도형 {_r(around(curves)[0])}이 둘러싸고 있음 — 동그라미처럼 둥근 도형은 네모로 보지 않음 (모서리만 살짝 둥근 네모는 픽셀로 읽으면 잡힘)")
     if around(fills):
         reasons.append(f"숫자가 테두리 없이 채운 도형 {_r(around(fills)[0])} 위에 있음 — 채운 면은 네모 선으로 읽지 않음")
     if [r for r in images if r.contains(pymupdf.Point(cx, cy))]:

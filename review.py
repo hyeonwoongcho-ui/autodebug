@@ -48,6 +48,7 @@ import partsdb
 from coordio import load_coordinates
 from assembly import PartRef, adjacent_pairs, check_pair, groups_from_pairs, union_rect
 from numberbox import find_number_boxes, norm_no
+from pixellines import pixel_segments
 from partlist import PartListNotFound, _coverage, _merge, find_part_list, save_debug_image, vector_segments
 from regions import RegionNotFound, box_above
 
@@ -365,7 +366,14 @@ def check_part_numbers(ctx: ReviewContext) -> CheckResult:
     if region is None:                               # 도면 영역을 못 찾으면 예전 방식: part list 위쪽, part list 폭
         region = drawing_region(page, table)
         region_note = "도면 영역 (part list 위쪽 — 도면 영역 찾기 실패로 예전 방식)"
-    boxes, loose = find_number_boxes(page, region)
+    # 번호 네모의 선은 픽셀로 읽는다 (눈에 보이는 대로: 곡선 명령·채운 도형·살짝 기운 선도 잡힘). 실패하면 그리기 명령으로.
+    line_note = "번호 네모 선 읽는 방식: 픽셀 (페이지를 288dpi 그림으로 그려 눈에 보이는 가로·세로 줄을 선으로 봄, 숫자는 PDF 글자)"
+    try:
+        segs = pixel_segments(page, region)
+    except Exception as e:                           # 렌더링 실패 등
+        segs = None
+        line_note = f"번호 네모 선 읽는 방식: 그리기 명령 (픽셀로 읽기 실패: {e})"
+    boxes, loose = find_number_boxes(page, region, segments=segs)
 
     by_no: dict[str, list] = {}
     for b in boxes:
@@ -414,6 +422,7 @@ def check_part_numbers(ctx: ReviewContext) -> CheckResult:
 
     details = [
         f"{region_note}: {tuple(round(v, 1) for v in region)} pt",
+        line_note,
         f"찾은 번호 네모 {len(boxes)}개 (크기와 상관없이 숫자 하나만 든 네모): "
         f"{', '.join(b.text for b in sorted(boxes, key=lambda b: (b.rect.y0, b.rect.x0))) or '없음'}",
         f"part list 번호 {len(pl_numbers)}개: {', '.join(sorted(pl_numbers, key=lambda s: (len(s), s))) or '없음'}",

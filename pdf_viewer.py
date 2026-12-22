@@ -160,7 +160,7 @@ class PdfViewer(ttk.Frame):
             for p in pts:
                 q = p * m
                 xy += [q.x * z, q.y * z]
-            c.create_line(*xy, fill=COLORS[kind], width=2, tags="ov")
+            c.create_line(*xy, fill=COLORS[kind], width=4 if kind == "px" else 1, tags="ov")
 
     def scroll_to(self, rect):
         x0, y0, x1, y1 = self.to_canvas(rect)
