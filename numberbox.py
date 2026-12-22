@@ -5,9 +5,11 @@
 
 동작 원리 (숫자 글자를 기준으로 찾음)
   1. 검색 영역 안에서 숫자로 읽히는 글자를 모두 찾는다.
-  2. 각 숫자 글자에서 위/아래/왼쪽/오른쪽으로 그 숫자를 가로지르는 선들을 가까운 순서로 찾는다.
-  3. 그 선들로 만들 수 있는 네모 중 끊김 없이 닫히고, 안에 그 숫자 하나만 들어 있는
-     가장 작은 네모를 '번호 네모'로 인정한다.
+  2. 각 숫자 가운데에서 위/아래/왼쪽/오른쪽 중 가장 가까운, 숫자를 가로지르는 선 하나를 고른다.
+  3. 그 선과 이어진 네모를 따라간다: 그 선에 닿아 숫자 쪽으로 뻗은 수직선 중 숫자 양옆에서 가장 가까운 두 개,
+     그리고 숫자 맞은편에서 두 수직선 사이를 덮고 두 수직선이 끝까지 닿는 가장 가까운 선.
+     네 변이 각각 EDGE_COVER 이상 그려져 있고 안에 그 숫자 하나만 들어 있으면 '번호 네모'로 인정한다.
+  - 가장 가까운 선이 네모의 변이 아니면(숫자와 네모 사이를 지나는 전선 등) 그 숫자는 번호 네모로 보지 않는다.
   - 네모 크기·모양(가로세로 비율)은 따지지 않는다. 작은 칸이든 큰 칸이든, 길쭉한 칸이든 숫자 하나만 들어 있으면 인정.
   - 숫자에 딱 붙어 글자 칸보다 작은 네모도 찾는다 (선을 글자 칸 바깥이 아니라 숫자 가운데에서부터 찾음).
   - 네모가 사각형 하나로 그려졌든, 선 4개로 따로 그려졌든 모두 찾는다.
@@ -25,7 +27,7 @@ from partlist import LINE_THICKNESS, LINE_TOL, _coverage, _merge, vector_segment
 # ---- 조정 가능한 값 -------------------------------------------------------
 BOX_MIN = 2.0        # 네모 한 변 최소 길이 (pt) — 선 겹침을 네모로 잘못 보지 않게
 EDGE_COVER = 0.9     # 네모의 각 변이 이 비율 이상 그려져 있어야 닫힌 네모로 인정
-CANDIDATES = 6       # 방향마다 살펴볼 선 수 (가까운 순). 숫자와 네모 사이에 다른 선이 지나가도 찾도록
+CANDIDATES = 6       # 방향마다 살펴볼 선 수 (가까운 순). 지금은 그중 가장 가까운 하나만 씀
 GLYPH_KEEP = 0.25    # 글자 가운데에서 글자 칸 크기의 이 비율 안쪽의 선은 숫자를 지나는 선으로 보고 무시
 
 _CIRCLED = {chr(0x2460 + i): str(i + 1) for i in range(20)}          # ①~⑳ → 1~20
@@ -126,46 +128,18 @@ def _neighbors(w, tr, all_words):
     return [t for _x, t in sorted(out)]
 
 
-def _diagnose(w, tr, cx, cy, dirs, combos, other_box, shapes, all_words):
+def _diagnose(w, tr, cx, cy, trace, other_box, shapes, all_words):
     """네모로 인정되지 않은 숫자 하나의 자세한 사유 → (종류, 사유 문장 목록)"""
     reasons = []
     if other_box is not None:
         r, others = other_box
         shown = ", ".join(f"'{t}'" for t in others[:6]) + (f" 외 {len(others) - 6}개" if len(others) > 6 else "")
-        reasons.append(f"숫자를 둘러싼 가장 작은 닫힌 네모 {_r(r)} 안에 다른 글자 {len(others)}개({shown})가 같이 있어서, "
+        reasons.append(f"가장 가까운 선에서 이어지는 닫힌 네모 {_r(r)} 안에 다른 글자 {len(others)}개({shown})가 같이 있어서, "
                        "숫자 하나만 든 번호 네모가 아님")
         kind = "다른 글자와 같은 네모"
     else:
         kind = "닫힌 네모 없음"
-        empty = [SIDE_DIRS[i] for i, d in enumerate(dirs) if not d]
-        best = None
-        if empty:
-            reasons.append(f"숫자에서 {'·'.join(empty)}으로 숫자를 지나는 선이 하나도 없음 → 네모로 닫히지 않음")
-        else:
-            # 가장 닫힌 것에 가까운 후보: 90% 넘게 그려진 변이 많은 것 → 덜 그려진 변의 비율이 큰 것 → 작은 것
-            def closeness(c):
-                cov = _side_cover(*c[2:], c[1])
-                return (sum(v >= EDGE_COVER for v in cov), min(cov), -c[0])
-            best = max(combos, key=closeness, default=None)
-            if best is None:
-                reasons.append("네 방향 선은 있지만 그 선들로 크기 있는 네모를 만들 수 없음")
-            else:
-                _a, r, t, b, l, rt = best
-                cov = _side_cover(t, b, l, rt, r)
-                parts = ", ".join(f"{n} 변 {c * 100:.0f}%" for n, c in zip(SIDE_NAMES, cov))
-                spans = ((t[1], r.x0, r.x1, "x"), (b[1], r.x0, r.x1, "x"), (l[1], r.y0, r.y1, "y"), (rt[1], r.y0, r.y1, "y"))
-                weak = []
-                for n, c, (ivs, a, z, ax) in zip(SIDE_NAMES, cov, spans):
-                    if c < EDGE_COVER:
-                        g = ", ".join(f"{ax} {p:.1f}~{q:.1f}" for p, q in _gaps(ivs, a, z)[:4])
-                        weak.append(f"{n} 변 {c * 100:.0f}%" + (f"({g} 비어 있음)" if g else ""))
-                reasons.append(f"가장 가까운 후보 네모 {_r(r)}: 변이 그려진 비율 {parts} → "
-                               f"{', '.join(weak)}만 그려져 끊겨 있음 (각 변 {EDGE_COVER * 100:.0f}% 이상이어야 닫힌 네모)")
-        many = [SIDE_DIRS[i] for i, d in enumerate(dirs) if len(d) >= CANDIDATES]
-        nearly = best is not None and closeness(best)[0] >= 3 if not empty else False
-        if many and not empty and not nearly:
-            reasons.append(f"{'·'.join(many)}에 숫자를 지나는 선이 {CANDIDATES}개 이상 있어서 가까운 {CANDIDATES}개까지만 살펴봄 "
-                           "(전선·빗금 등이 많으면 그 너머의 네모는 보지 못함)")
+        reasons += trace
     curves, fills, images = shapes
     big = 20 * max(tr.height, 1.0)
 
@@ -187,9 +161,98 @@ def _diagnose(w, tr, cx, cy, dirs, combos, other_box, shapes, all_words):
     return kind, reasons
 
 
+def _nearest_line(Hg, Vg, cx, cy, gx, gy):
+    """숫자 가운데에서 네 방향 중 가장 가까운 선 하나 → (방향 번호, 위치, 구간 목록, 거리) 또는 None.
+    방향 번호: 0 위, 1 아래, 2 왼쪽, 3 오른쪽."""
+    best = None
+    for k, (groups, pos, cross, direction, gap) in enumerate(
+            ((Hg, cy, cx, -1, gy), (Hg, cy, cx, +1, gy), (Vg, cx, cy, -1, gx), (Vg, cx, cy, +1, gx))):
+        found = _lines_toward(groups, pos, cross, direction, gap)
+        if found:
+            p, ivs = found[0]
+            d = abs(p - pos)
+            if best is None or d < best[3]:
+                best = (k, p, ivs, d)
+    return best
+
+
+def _trace_box(k, pos, ivs, Hg, Vg, cx, cy, gx, gy):
+    """
+    가장 가까운 선(k 방향, 위치 pos)에서 시작해 그 선과 이어진 네모를 따라간다.
+      1. 그 선이 숫자를 지나는 구간 안에서, 선에 닿아 숫자 쪽으로 뻗은 수직선 중 숫자 양옆에서 가장 가까운 것 두 개
+      2. 처음 선이 두 수직선 사이를 EDGE_COVER 이상 덮는지
+      3. 숫자 맞은편에서 두 수직선 사이를 덮고, 두 수직선이 끝까지 이어지는 가장 가까운 선
+    반환: (Rect, []) 또는 (None, [못 찾은 사유 문장])
+    """
+    horiz = k in (0, 1)
+    c_along, c_across = (cx, cy) if horiz else (cy, cx)
+    g_along, g_across = (gx, gy) if horiz else (gy, gx)
+    perp, same = (Vg, Hg) if horiz else (Hg, Vg)
+    first = SIDE_DIRS[k]
+    lo_name, hi_name = ("왼쪽", "오른쪽") if horiz else ("위쪽", "아래쪽")
+    opp_name = SIDE_DIRS[{0: 1, 1: 0, 2: 3, 3: 2}[k]]
+    ax_along, ax_across = ("x", "y") if horiz else ("y", "x")
+    side = 1 if c_across > pos else -1                   # 숫자가 처음 선의 어느 쪽에 있는지
+    head = f"가장 가까운 선은 숫자 {first}의 {'가로' if horiz else '세로'}선({ax_across}={pos:.1f}, 숫자 가운데에서 {abs(c_across - pos):.1f}pt)"
+
+    iv = next(((a, b) for a, b in ivs if a - LINE_TOL <= c_along <= b + LINE_TOL), None)
+    if iv is None:
+        return None, [f"{head}인데, 숫자를 지나는 구간이 없음"]
+    a, b = iv
+    span_lo, span_hi = min(pos, c_across), max(pos, c_across)
+
+    def reaches(pivs):                                    # 처음 선에서 숫자 가운데까지 끊김 없이 이어짐
+        return any(x0 <= span_lo + LINE_TOL and x1 >= span_hi - LINE_TOL for x0, x1 in pivs)
+
+    cands = [(p, pivs) for p, pivs in perp if a - LINE_TOL <= p <= b + LINE_TOL and reaches(pivs)]
+    lows = [c for c in cands if c[0] < c_along - g_along]
+    highs = [c for c in cands if c[0] > c_along + g_along]
+    miss = [n for n, c in ((lo_name, lows), (hi_name, highs)) if not c]
+    if miss:
+        return None, [f"{head}인데, 이 선({ax_along} {a:.1f}~{b:.1f})에 닿아 숫자 쪽으로 이어지는 "
+                      f"{'·'.join(miss)} {'세로' if horiz else '가로'}선이 없음 → 이 선은 네모의 변이 아님 "
+                      "(숫자와 네모 사이를 지나는 전선·치수선이거나, 네모 모서리가 끊겨 있을 수 있음)"]
+    lo, lo_ivs = max(lows, key=lambda c: c[0])
+    hi, hi_ivs = min(highs, key=lambda c: c[0])
+    cov = _coverage(ivs, lo, hi)
+    if cov < EDGE_COVER:
+        g = ", ".join(f"{ax_along} {p:.1f}~{q:.1f}" for p, q in _gaps(ivs, lo, hi)[:4])
+        return None, [f"{head}이 양옆 선({ax_along}={lo:.1f}, {hi:.1f}) 사이를 {cov * 100:.0f}%만 덮음"
+                      + (f"({g} 비어 있음)" if g else "") + f" — {EDGE_COVER * 100:.0f}% 이상이어야 네모의 변"]
+    opp = sorted(((q, qivs) for q, qivs in same if side * (q - c_across) > g_across),
+                 key=lambda t: abs(t[0] - c_across))
+    tried = []
+    for q, qivs in opp:
+        q0, q1 = min(pos, q), max(pos, q)
+        if _coverage(qivs, lo, hi) < EDGE_COVER:
+            continue
+        cl, ch = _coverage(lo_ivs, q0, q1), _coverage(hi_ivs, q0, q1)
+        if cl >= EDGE_COVER and ch >= EDGE_COVER:
+            r = pymupdf.Rect(lo, q0, hi, q1) if horiz else pymupdf.Rect(q0, lo, q1, hi)
+            return r, []
+        tried.append((q, cl, ch))
+        if len(tried) >= 3:
+            break
+    def end_of(pivs):                                     # 처음 선에서 숫자 쪽으로 뻗은 수직선이 끝나는 곳
+        iv2 = next(((x0, x1) for x0, x1 in pivs if x0 <= span_lo + LINE_TOL and x1 >= span_hi - LINE_TOL), None)
+        return (iv2[1] if side > 0 else iv2[0]) if iv2 else pos
+
+    lo_end, hi_end = end_of(lo_ivs), end_of(hi_ivs)
+    msg = (f"{head}에서 이어지는 {lo_name}·{hi_name} 선({ax_along}={lo:.1f}, {hi:.1f})은 찾았지만, "
+           f"숫자 {opp_name}에서 두 선 사이를 {EDGE_COVER * 100:.0f}% 이상 덮으면서 두 선이 끝까지 닿는 맞은편 변이 없음")
+    if tried:
+        q, cl, ch = tried[0]
+        msg += (f" — 가장 가까운 맞은편 선({ax_across}={q:.1f})까지 {lo_name} 선은 {cl * 100:.0f}%, "
+                f"{hi_name} 선은 {ch * 100:.0f}% 이어짐")
+    else:
+        msg += f" — {lo_name} 선은 {ax_across}={lo_end:.1f}, {hi_name} 선은 {ax_across}={hi_end:.1f}에서 끝남"
+    return None, [msg]
+
+
 def find_number_boxes(page: pymupdf.Page, region: pymupdf.Rect, segments=None) -> tuple[list[NumberBox], list[dict]]:
     """
     region 안에서 숫자 하나만 든 네모 칸을 크기와 상관없이 모두 찾는다.
+    숫자에서 가장 가까운 선 하나를 골라, 그 선과 이어진 네모를 따라가서 찾는다.
     반환: (네모 칸 목록, 번호 네모로 인정되지 않은 숫자 목록
            [{'number','text','rect','kind','reasons'}])  — reasons 는 왜 인정되지 않았는지 자세한 사유
     """
@@ -210,37 +273,25 @@ def find_number_boxes(page: pymupdf.Page, region: pymupdf.Rect, segments=None) -
         # 글자 칸(tr)은 글꼴 기준이라 실제 숫자 모양보다 위아래로 크다. 숫자에 딱 붙은 작은 네모는
         # 선이 글자 칸 안쪽에 있으므로, 글자 가운데에서 출발해 숫자 모양 안쪽(가운데 부근)만 피한다.
         gy, gx = tr.height * GLYPH_KEEP, tr.width * GLYPH_KEEP
-        tops = _lines_toward(Hg, cy, cx, -1, gy)
-        bots = _lines_toward(Hg, cy, cx, +1, gy)
-        lefts = _lines_toward(Vg, cx, cy, -1, gx)
-        rights = _lines_toward(Vg, cx, cy, +1, gx)
-        combos = []
-        for t in tops:
-            for b in bots:
-                for l in lefts:
-                    for rt in rights:
-                        r = pymupdf.Rect(l[0], t[0], rt[0], b[0])
-                        if r.width >= BOX_MIN and r.height >= BOX_MIN:
-                            combos.append((r.width * r.height, r, t, b, l, rt))
-        combos.sort(key=lambda c: c[0])
-        box, other_box = None, None
-        for _area, r, t, b, l, rt in combos:            # 작은 네모부터
-            if not _closed(t, b, l, rt, r):
-                continue
-            # 네모 안에 이 숫자 말고 다른 글자가 있으면 번호 네모가 아님 (예: 'NOTE 1.', '9 10')
-            # → 더 큰 네모는 이 네모를 감싸므로 역시 아님. 여기서 멈춘다.
-            others = [o[4] for x, y, o in centers if o is not w and r.x0 <= x <= r.x1 and r.y0 <= y <= r.y1]
-            if others:
-                other_box = (r, others)
-                break
-            box = r
-            break
+        box, other_box, trace = None, None, []
+        near = _nearest_line(Hg, Vg, cx, cy, gx, gy)
+        if near is None:
+            trace = ["숫자에서 어느 방향으로도 숫자를 지나는 선이 없음"]
+        else:
+            k, pos, ivs, _d = near
+            r, trace = _trace_box(k, pos, ivs, Hg, Vg, cx, cy, gx, gy)
+            if r is not None and r.width >= BOX_MIN and r.height >= BOX_MIN:
+                # 네모 안에 이 숫자 말고 다른 글자가 있으면 번호 네모가 아님 (예: 'NOTE 1.', '9 10')
+                others = [o[4] for x, y, o in centers if o is not w and r.x0 <= x <= r.x1 and r.y0 <= y <= r.y1]
+                if others:
+                    other_box = (r, others)
+                else:
+                    box = r
         if box is not None:
             boxes.append(NumberBox(n, w[4], box, tr))
         else:
             if shapes is None:
                 shapes = _shapes_near(page)
-            kind, reasons = _diagnose(w, tr, cx, cy, (tops, bots, lefts, rights), combos, other_box,
-                                      shapes, all_words)
+            kind, reasons = _diagnose(w, tr, cx, cy, trace, other_box, shapes, all_words)
             loose.append({"number": n, "text": w[4], "rect": tr, "kind": kind, "reasons": reasons})
     return boxes, loose
