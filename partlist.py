@@ -9,6 +9,7 @@ coordinates.py 에 저장한 'part list' 영역(= 표의 제목 줄: No., Type, 
      - CAD에서 뽑은 PDF는 대부분 선이 벡터로 들어 있다.
      - 스캔 도면처럼 선이 이미지뿐이면, 페이지를 그림으로 렌더링해서 검은 픽셀 줄로 선을 찾는다(raster 방식).
   2. 제목 줄을 감싸는 세로선으로 표의 왼쪽/오른쪽 끝(x)과 열 구분선을 정한다.
+     왼쪽 끝은 제목 줄 맨 아래 가로선에서 위로 올라가는 세로선 중 가장 왼쪽 것 (찍은 좌표보다 왼쪽이어도).
      실제 표가 coordinates.py 기준 영역보다 짧아도(오른쪽 끝이 기준 안쪽) 그 세로선을 끝으로 잡는다.
   3. 제목 줄 윗변에서 출발해, 바로 위의 '표 폭 전체를 가로지르는 가로선'으로 한 칸씩 올라간다.
      두 가로선 사이를 표의 왼쪽·오른쪽 세로 테두리가 이어주고 있으면 같은 표의 한 행으로 인정한다.
@@ -178,12 +179,14 @@ def _detect(H, V, header: pymupdf.Rect):
 
     # (2) 표 왼쪽/오른쪽 끝과 열 경계: 제목 줄 칸을 위아래로 잇는 세로선.
     #     단, 제목 줄 윗선·아랫선이 실제로 그어진 범위 안의 세로선만 (바깥의 도면 프레임 선 제외)
+    #     왼쪽 끝: 제목 줄 맨 아래 가로선에서 위로 올라가는(제목 줄 칸을 잇는) 세로선 중 가장 왼쪽 것.
+    #              찍은 좌표보다 왼쪽에 있어도 윗선·아랫선이 이어져 있는 데까지 잡는다.
     def line_extent(y):
         ivs = dict(Hg)[y]
         return max(ivs, key=lambda iv: max(0.0, min(iv[1], header.x1) - max(iv[0], header.x0)))
 
     (a0, a1), (b0, b1) = line_extent(h_top), line_extent(h_bot)
-    lo = max(a0, b0, header.x0 - HEADER_MARGIN) - LINE_TOL
+    lo = max(a0, b0) - LINE_TOL
     hi = min(a1, b1, header.x1 + HEADER_MARGIN) + LINE_TOL
     xs = sorted(x for x, ivs in Vg if lo <= x <= hi and _spans(ivs, h_top, h_bot))
     if len(xs) < 2:
