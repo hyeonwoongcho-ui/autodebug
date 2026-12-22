@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # 이 파일은 pdf_coord_picker.py 가 자동 생성합니다.
 # 직접 수정해도 되지만, 형식(파이썬 딕셔너리)은 유지해 주세요.
-# 마지막 저장: 2026-12-22 08:54:47
+# 마지막 저장: 2026-12-22 13:29:23
 #
 # 좌표계: PDF 포인트(pt), 페이지 왼쪽 위 원점, 오른쪽 +x / 아래 +y (PyMuPDF 기준)
 #   회전된 페이지도 '회전 전 원본' 좌표로 저장되므로 get_text(clip=...)에 그대로 쓸 수 있음
@@ -19,11 +19,10 @@
 
 COORDINATES = {   'part list': {   'type': 'rect',
                      'page': 1,
-                     'rect': (431.04, 497.44, 808.21, 506.69),
-                     'norm': (0.51199, 0.83565, 0.95999, 0.85119),
+                     'rect': (429.25, 497.5, 808.21, 506.48),
+                     'norm': (0.50986, 0.83575, 0.95999, 0.85083),
                      'page_size': (841.89, 595.28),
-                     'source': 'D201-72468A_001_CABLE-CRF-1A-1_PM1 DRY PUMP SIGNAL.pdf',
-                     'memo': "No., Type, Specification, Maker, Q'ty, Remark"},
+                     'source': 'D203-95044A-000-HARNESS-TMF SUPPLY DC 3CH_SIGNAL_PM1.pdf'},
     'REVISION': {   'type': 'rect',
                     'page': 1,
                     'rect': (34.12, 519.65, 371.77, 574.72),
