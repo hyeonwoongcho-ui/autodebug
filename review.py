@@ -345,11 +345,67 @@ def drawing_region(page: pymupdf.Page, table) -> pymupdf.Rect:
 LOOSE_SHOW = 20   # 번호 하나당 사유를 글로 보여줄 위치 수 (그림 표시는 전부)
 
 
-def _no_column(header: list[str]) -> int:
+NO_HEADERS = ("NO", "NO.", "번호", "품번", "ITEM")
+NO_DIGIT_RATE = 0.8      # 번호 열로 보려면 칸의 이 비율 이상이 숫자여야 함
+NO_SEQ_RATE = 0.7        # 그 숫자들이 1, 2, 3 … 처럼 빈틈 적게 이어져야 함 (서로 다른 숫자 수 / (최대 - 최소 + 1))
+                         # 같은 숫자가 되풀이되면(수량 열 등) 안 됨: 서로 다른 숫자가 숫자 칸의 NO_DIGIT_RATE 이상
+
+
+def _column_numbers(table, j):
+    vals = []
+    for row in table.rows:
+        cells = list(row.values())
+        v = norm_no(cells[j]) if j < len(cells) else ""
+        vals.append(v)
+    return vals
+
+
+def _no_column(table):
+    """
+    part list 의 번호 열 → (열 번호 또는 None, 고른 방법 설명).
+    1. 제목 칸 글자가 NO / NO. / 번호 / 품번 / ITEM 인 열
+    2. 없으면, 칸 대부분이 숫자이고 그 숫자들이 1, 2, 3 … 처럼 차례로 이어지는 열 (가장 잘 맞는 것)
+    3. 그것도 없으면 None (번호 열을 못 찾음) — 첫 열을 아무렇게나 번호로 쓰지 않는다
+    """
+    header = table.header
     for i, h in enumerate(header):
-        if norm_no(h).replace(" ", "") in ("NO", "NO.", "번호", "품번", "ITEM"):
-            return i
-    return 0
+        if norm_no(h).replace(" ", "") in NO_HEADERS:
+            return i, f"제목이 '{h}' 인 열"
+    best = None
+    n = len(table.rows)
+    for j in range(len(header)):
+        vals = _column_numbers(table, j)
+        nums = [int(v) for v in vals if v.isdigit()]
+        if n == 0 or len(nums) < NO_DIGIT_RATE * n:
+            continue
+        uniq = set(nums)
+        if len(nums) > 1 and len(uniq) < NO_DIGIT_RATE * len(nums):
+            continue                      # 같은 숫자가 되풀이되는 열 (수량 등)은 번호 열이 아님
+        seq = len(uniq) / (max(uniq) - min(uniq) + 1)
+        if seq < NO_SEQ_RATE:
+            continue
+        score = (len(nums) / n, seq, -min(uniq), -j)
+        if best is None or score > best[0]:
+            best = (score, j)
+    if best is not None:
+        j = best[1]
+        name = header[j] or f"{j + 1}번째"
+        return j, f"제목에 번호 이름(NO·번호·품번·ITEM)이 없어서, 칸에 1, 2, 3 … 처럼 차례로 숫자가 든 '{name}' 열"
+    return None, "번호 열을 못 찾음"
+
+
+def _no_column_report(table) -> list[str]:
+    """번호 열을 못 찾았을 때: 열마다 숫자 칸 비율을 보여준다."""
+    out = [f"제목 칸: {table.header}",
+           f"제목이 {', '.join(NO_HEADERS)} 인 열이 없고, 칸의 {NO_DIGIT_RATE * 100:.0f}% 이상이 1, 2, 3 … 처럼 "
+           "차례로 이어지는 숫자인 열도 없음"]
+    n = len(table.rows)
+    for j, h in enumerate(table.header):
+        vals = _column_numbers(table, j)
+        nums = [v for v in vals if v.isdigit()]
+        out.append(f"    '{h or f'{j + 1}번째'}' 열: 숫자 칸 {len(nums)}/{n} ({', '.join(vals[:6])}{' …' if n > 6 else ''})")
+    out.append("표 왼쪽 끝이 잘려 번호 열이 빠졌을 수 있습니다 (Part list 읽기 결과의 '열:' 과 표 영역을 확인하세요).")
+    return out
 
 
 @check(PART_NUMBERS)
@@ -382,7 +438,11 @@ def check_part_numbers(ctx: ReviewContext) -> CheckResult:
     for l in loose:
         loose_by_no.setdefault(l["number"], []).append(l)
 
-    col = _no_column(table.header)
+    col, col_how = _no_column(table)
+    if col is None:
+        return CheckResult("fail", "part list 에서 번호 열을 못 찾았습니다 (표 왼쪽이 잘렸을 수 있음).",
+                           details=_no_column_report(table),
+                           overlays=[Overlay(pn, table.rect, "#e03131", 2, "번호 열 없음")])
     rows, row_ovs = [], []
     pl_numbers, missing, text_only, blank, absent = set(), [], [], [], []
     for i, row in enumerate(table.rows):
@@ -426,6 +486,7 @@ def check_part_numbers(ctx: ReviewContext) -> CheckResult:
         f"찾은 번호 네모 {len(boxes)}개 (크기와 상관없이 숫자 하나만 든 네모): "
         f"{', '.join(b.text for b in sorted(boxes, key=lambda b: (b.rect.y0, b.rect.x0))) or '없음'}",
         f"part list 번호 {len(pl_numbers)}개: {', '.join(sorted(pl_numbers, key=lambda s: (len(s), s))) or '없음'}",
+        f"part list 번호 열: {col_how}",
     ]
     if missing or text_only:
         details.append(f"도면 네모에 없는 part list 번호: {', '.join(absent)}")
@@ -517,7 +578,9 @@ def check_assembly(ctx: ReviewContext) -> CheckResult:
     pdb.load()                                          # 엑셀이 바뀌었으면 다시 읽음
 
     # 번호 → Specification
-    no_col, spec_col = _no_column(table.header), _spec_column(table.header)
+    no_col, spec_col = _no_column(table)[0], _spec_column(table.header)
+    if no_col is None:
+        return CheckResult("fail", "part list 에서 번호 열을 못 찾아서 검토할 수 없습니다.")
     spec_by_no = {}
     for row in table.rows:
         cells = list(row.values())
